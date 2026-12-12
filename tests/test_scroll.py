@@ -81,6 +81,20 @@ def test_movimientos_pequenos_del_trackpad_se_acumulan(raiz):
     assert pagina._parent_canvas.yview()[0] > 0
 
 
+def test_barra_solo_aparece_cuando_el_contenido_no_cabe(raiz):
+    pagina = PaginaDesplazable(raiz)
+    pagina.pack(fill='both', expand=True)
+    ctk.CTkLabel(pagina, text='Contenido breve').pack()
+    raiz.update()
+    barra = pagina._barra_scroll
+    assert barra._visible is False
+    assert barra.find_all() == ()
+    ctk.CTkFrame(pagina, height=1200).pack(fill='x')
+    raiz.update()
+    assert barra._visible is True
+    assert len(barra.find_all()) == 1
+
+
 def test_destruir_pagina_retira_solo_su_binding(raiz):
     primera = PaginaDesplazable(raiz)
     segunda = PaginaDesplazable(raiz)

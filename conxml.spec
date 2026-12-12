@@ -7,7 +7,13 @@
 import os
 import sys
 import subprocess
+import runpy
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
+# La compilación nunca necesita el llavero ni la clave privada del editor.
+update_keys = runpy.run_path('src/conxml/update_trust.py')['TRUSTED_UPDATE_KEYS']
+if not update_keys or any(not isinstance(value, bytes) or len(value) != 32 for value in update_keys.values()):
+    raise RuntimeError('Falta configurar la clave pública de actualización; compilación abortada.')
 
 excludes = ["pytest", "_pytest", "tests"]
 
@@ -52,7 +58,7 @@ a_gui = Analysis(
     binaries=binaries_gui,
     datas=datas_gui,
     # ReportLab carga por nombre los tipos de código de barras al importar QR.
-    hiddenimports=["customtkinter", "darkdetect"] + collect_submodules("reportlab.graphics.barcode"),
+    hiddenimports=["customtkinter", "darkdetect", "conxml.update_trust"] + collect_submodules("reportlab.graphics.barcode"),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -65,7 +71,7 @@ a_cli = Analysis(
     pathex=["src"],
     binaries=[],
     datas=[],
-    hiddenimports=[],
+    hiddenimports=["conxml.update_trust"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -85,6 +91,15 @@ if trial_config:
 
 pyz_gui = PYZ(a_gui.pure)
 pyz_cli = PYZ(a_cli.pure)
+from PyInstaller.archive.readers import ZlibArchiveReader
+for archive in (pyz_gui, pyz_cli):
+    embedded = {}
+    code = ZlibArchiveReader(str(archive.name)).extract('conxml.update_trust')
+    if code is None:
+        raise RuntimeError('Falta la clave pública de actualización en el ejecutable.')
+    exec(code, embedded)
+    if embedded.get('TRUSTED_UPDATE_KEYS') != update_keys:
+        raise RuntimeError('La clave pública empaquetada no coincide; compilación abortada.')
 if trial_config:
     for archive in (pyz_gui, pyz_cli):
         distribution["verify_archive"](archive.name, policy)
@@ -175,8 +190,8 @@ if sys.platform == "darwin":
             "CFBundleName": "ConXml",
             "CFBundleDisplayName": "ConXml",
             "CFBundleIdentifier": "com.conxml.app",
-            "CFBundleVersion": "0.2.31",
-            "CFBundleShortVersionString": "0.2.31",
+            "CFBundleVersion": "0.2.32",
+            "CFBundleShortVersionString": "0.2.32",
             "NSHighResolutionCapable": "True",
             "NSRequiresAquaSystemAppearance": "False",
             "LSMinimumSystemVersion": "10.15",

@@ -2,7 +2,7 @@
 import queue
 import threading
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
 
 from conxml.licencias import LicenseError
 from conxml.licensing_client import get_client
@@ -95,4 +95,16 @@ class LicenseView:
                 self.show()
             elif self.window and not self.busy:
                 self.status.configure(text=self.client.error)
+        app = getattr(self.root, '_conxml_app', None)
+        grab = self.root.grab_current()
+        if (not self.busy and not (app and app._ocupada) and
+                (grab is None or grab is self.window)):
+            notice = self.client.pending_notice()
+            if notice:
+                messagebox.showinfo('Aviso de ConXml', notice['text'], parent=self.window or self.root)
+                try:
+                    self.client.notice_displayed(notice['id'])
+                except OSError:
+                    # No confirmar al servidor si no se pudo persistir la presentación.
+                    pass
         self.root.after(500, self.poll)

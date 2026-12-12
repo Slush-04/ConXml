@@ -130,6 +130,8 @@ class LicenseClient:
             self._load()
             from conxml import telemetria
             self.telemetry = telemetria.Journal(self.directory, self.record['device_id'], wall=wall, monotonic=monotonic)
+            from conxml.cloud_notices import NoticeInbox
+            self.notices = NoticeInbox(self.directory)
             if directory is None:
                 self.telemetry.capture_update_result(Config().logs_dir)
             telemetria._journal = self.telemetry
@@ -272,6 +274,7 @@ class LicenseClient:
             data = {'device_id': self.record['device_id'], 'version': __version__,
                     'os': (platform.system() + ' ' + platform.release())[:100], 'state': 'running', 'nonce': nonce,
                     'telemetry': self.telemetry.payload()}
+            data['controls'] = self.control_payload()
             if code is not None:
                 data.update(license_key=code, device_token=self.record['token'],
                             label='Equipo ' + self.record['device_id'][:4].upper())
@@ -299,15 +302,34 @@ class LicenseClient:
                     self.anchor = (lease.issued_at, started)
                     self.broken = False
                 self.telemetry.acknowledge(result.get('telemetry_ack'), data['telemetry'])
+                self.notices.accept(result.get('controls'), data['controls']['message_acks'], lease.issued_at)
                 self.failures = 0
                 self.next_attempt = self.monotonic() + 300 + random.uniform(0, 30)
                 self.error = ''
-            except (LicenseError, KeyError, TypeError, OSError) as exc:
+            except (LicenseError, KeyError, TypeError, OSError, ValueError) as exc:
                 self.failures += 1
                 delay = exc.seconds if isinstance(exc, RetryLater) else min(3600, 30 * 2 ** min(self.failures, 7))
                 self.next_attempt = self.monotonic() + delay + random.uniform(0, 15)
                 self.error = str(exc) if isinstance(exc, LicenseError) else 'No se pudo guardar o validar el permiso.'
                 raise LicenseError(self.error) from None
+
+    def control_payload(self):
+        with self.mutex:
+            lease = self.lease if self.anchor is not None and not self.broken else None
+            return {'schema': 1, 'lease_ack': None if lease is None else {
+                'license_id': lease.license_id, 'license_revision': lease.license_revision,
+                'device_revision': lease.device_revision}, 'message_acks': self.notices.acknowledgments()}
+
+    def pending_notice(self):
+        if not self.required or self.anchor is None:
+            return None
+        now = max(self.wall(), self.anchor[0] + self.monotonic() - self.anchor[1])
+        return self.notices.pending(now)
+
+    def notice_displayed(self, identifier):
+        self.notices.displayed(identifier)
+        if not self.failures:
+            self.next_attempt = min(self.next_attempt, self.monotonic() + 1)
 
     def start(self):
         if not self.required or self.closed or self.worker is not None:
@@ -346,7 +368,7 @@ class LicenseClient:
                     sent = self.telemetry.payload(closed=True)
                     data = dict(device_id=self.record['device_id'], version=__version__,
                                 os=(platform.system() + ' ' + platform.release())[:100],
-                                state='closed', nonce=nonce, telemetry=sent)
+                                state='closed', nonce=nonce, telemetry=sent, controls=self.control_payload())
                     try:
                         result = request_json(self.url, '/v1/check-in', data, self.record['token'])
                         lease = self._verify(result['lease'], nonce)
@@ -367,7 +389,8 @@ class LicenseClient:
                                 self.lease = lease
                                 self.broken = False
                         self.telemetry.acknowledge(result.get('telemetry_ack'), sent)
-                    except (LicenseError, KeyError, TypeError, OSError):
+                        self.notices.accept(result.get('controls'), data['controls']['message_acks'], lease.issued_at)
+                    except (LicenseError, KeyError, TypeError, OSError, ValueError):
                         pass
             finally:
                 self.sync_mutex.release()

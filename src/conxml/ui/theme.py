@@ -77,6 +77,13 @@ GRIS_FONDO = "#F5F6FA"
 
 PASO = 4
 
+# Barras de desplazamiento (integradas, se ocultan cuando no se necesitan)
+SCROLL_GROSOR = 10
+SCROLL_THUMB = "#C7CEDC"
+SCROLL_THUMB_HOVER = "#9AA6BB"
+SCROLL_THUMB_OSCURO = "#3C4A69"
+SCROLL_THUMB_OSCURO_HOVER = "#556487"
+
 TONOS = {
     "verde": (VERDE, VERDE_FONDO),
     "rojo": (ROJO, ROJO_FONDO),

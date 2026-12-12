@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import tkinter as tk
+import queue
+import threading
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -9,6 +11,7 @@ import customtkinter as ctk
 
 from conxml.boveda import (
     etiqueta_mes,
+    filtrar_xmls_por_pago,
     instrucciones_boveda_ocultas,
     inicializar_boveda,
     ocultar_instrucciones_boveda,
@@ -19,6 +22,7 @@ from conxml.boveda import (
 from conxml.catalog.db import Catalogo
 from conxml.catalog.importer import importar_carpetas
 from conxml.config import Config
+from conxml.ui.iconos import icono
 from conxml.ui.tabla_visor import TablaVisor
 from conxml.ui import theme as th
 from conxml.ui.widgets import BotonPrimario, BotonSecundario, Encabezado, PanelCard, ResumenOperacion, BarraAdaptable, texto_adaptable
@@ -32,9 +36,17 @@ class PantallaBoveda(ctk.CTkFrame):
         self._direccion = tk.StringVar(value="Emitidos")
         self._anio = tk.StringVar(value="Todos")
         self._mes = tk.StringVar(value="Todos")
+        self._fecha_base = tk.StringVar(value="Emisión (carpetas)")
         self._archivos_actuales: list[Path] = []
         self._origen_externo = False
         self._dialogo_instrucciones = None
+        self._cola_carga: queue.Queue = queue.Queue()
+        self._poll_carga_after = None
+        self._trabajos_carga = 0
+        self._version_lista = 0
+        self._cliente_preparado: str | None = None
+        self._clientes_preparando: set[str] = set()
+        self._lote_lista: dict | None = None
         contenedor = ctk.CTkFrame(self, fg_color="transparent")
         contenedor.pack(fill="both", expand=True, padx=16, pady=16)
         contenedor.columnconfigure(0, weight=1)
@@ -44,26 +56,30 @@ class PantallaBoveda(ctk.CTkFrame):
         self._encabezado.grid(row=0, column=0, sticky="ew")
 
         card = PanelCard(contenedor)
-        card.grid(row=1, column=0, sticky="ew", pady=(20, 12))
+        card.grid(row=1, column=0, sticky="ew", pady=(10, 8))
         card.columnconfigure(0, weight=1)
         self._cliente_lbl = ctk.CTkLabel(card, text="Cliente activo: —", text_color=th.TEXTO,
                                         font=(th.FUENTE, th.TAM_BODY, "bold"), anchor="w")
-        self._cliente_lbl.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 4))
+        self._cliente_lbl.grid(row=0, column=0, sticky="ew", padx=16, pady=(8, 2))
         texto_adaptable(self._cliente_lbl, card)
-        ctk.CTkLabel(card, text="Carpeta externa", text_color=th.TEXTO_SECUNDARIO).grid(
-            row=1, column=0, sticky="w", padx=16)
         origen = ctk.CTkFrame(card, fg_color="transparent")
-        origen.grid(row=2, column=0, sticky="ew", padx=16, pady=(4, 10))
-        origen.columnconfigure(0, weight=1)
+        origen.grid(row=1, column=0, sticky="ew", padx=16, pady=(2, 8))
+        origen.columnconfigure(1, weight=1)
+        ctk.CTkLabel(origen, text="Carpeta externa", text_color=th.TEXTO_SECUNDARIO).grid(
+            row=0, column=0, sticky="w", padx=(0, 8))
         self._entrada_origen = ctk.CTkEntry(origen, textvariable=self._origen,
                                           placeholder_text="Selecciona una carpeta con archivos XML", height=34)
-        self._entrada_origen.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        self._entrada_origen.grid(row=0, column=1, sticky="ew", padx=(0, 8))
         self._entrada_origen.bind("<Return>", lambda _event: self._usar_carpeta_escrita())
-        BotonSecundario(origen, "Examinar", self._elegir_origen).grid(row=0, column=1, padx=(0, 8))
-        BotonSecundario(origen, "Leer carpeta", self._usar_carpeta_escrita).grid(row=0, column=2)
+        self._btn_examinar = BotonSecundario(origen, "Examinar…", self._elegir_origen,
+                                             image=icono("boveda", th.TEXTO, 16))
+        self._btn_examinar.grid(row=0, column=2, padx=(0, 8))
+        self._btn_leer = BotonSecundario(origen, "Leer carpeta", self._usar_carpeta_escrita)
+        self._btn_leer.grid(row=0, column=3)
         filtros = BarraAdaptable(card)
-        filtros.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 12))
+        filtros.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 10))
         for nombre, variable, valores, comando, atributo, ancho in (
+            ("Periodo por", self._fecha_base, ["Emisión (carpetas)", "Fecha de pago (REP)"], lambda _v: self._actualizar_lista(), "_combo_fecha_base", 180),
             ("Origen", self._direccion, ["Emitidos", "Recibidos"], self._cambiar_origen, "_combo_direccion", 150),
             ("Año", self._anio, ["Todos"], lambda _v: self._actualizar_lista(), "_combo_anio", 105),
             ("Mes", self._mes, ["Todos"], lambda _v: self._actualizar_lista(), "_combo_mes", 105),
@@ -75,25 +91,47 @@ class PantallaBoveda(ctk.CTkFrame):
             setattr(self, atributo, combo)
             filtros.agregar(grupo)
 
+        self._nota_periodo = ctk.CTkLabel(
+            card, text="Fecha de pago (REP) busca en todos los meses de la Bóveda, aunque el XML se haya emitido después.\n"
+            "Si falta el XML, amplía la descarga SAT hasta su fecha de emisión. Año y mes de la tabla indican su carpeta original.",
+            text_color=th.TEXTO_SECUNDARIO, justify="left", anchor="w", font=(th.FUENTE, th.TAM_NOTA),
+        )
+        self._nota_periodo.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 8))
+        texto_adaptable(self._nota_periodo, card)
+
         lista = PanelCard(contenedor)
         lista.grid(row=3, column=0, sticky="nsew")
         lista.rowconfigure(1, weight=1); lista.columnconfigure(0, weight=1)
         cabecera = ctk.CTkFrame(lista, fg_color="transparent")
-        cabecera.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 8))
+        cabecera.grid(row=0, column=0, sticky="ew", padx=16, pady=(8, 6))
         self._estado = ctk.CTkLabel(cabecera, text="0 XML seleccionables", text_color=th.TEXTO_SECUNDARIO, font=(th.FUENTE, th.TAM_NOTA))
         self._estado.pack(side="left")
-        BotonPrimario(cabecera, "Cargar selección", self._cargar_seleccion).pack(side="right")
+        self._btn_cargar = BotonPrimario(cabecera, "Cargar selección", self._cargar_seleccion,
+                                         image=icono("descargas", "#FFFFFF", 16))
+        self._btn_cargar.pack(side="right")
         marco = ctk.CTkFrame(lista, fg_color="transparent")
         marco.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16)); marco.rowconfigure(0, weight=1); marco.columnconfigure(0, weight=1)
-        self._tabla = TablaVisor(marco, columns=("direccion", "anio", "mes", "archivo"))
+        self._tabla = TablaVisor(marco, columns=("direccion", "anio", "mes", "archivo"),
+                                 paginacion_automatica=True)
         for clave, titulo, ancho in (("direccion", "Tipo", 100), ("anio", "Año", 70), ("mes", "Mes", 70), ("archivo", "Archivo XML", 280)):
             self._tabla.heading(clave, text=titulo); self._tabla.column(clave, width=ancho, anchor="w")
+        self._tabla.sheet.set_options(empty_horizontal=0)
+        self._tabla.sheet.MT.bind("<Configure>", self._ajustar_archivo, add="+")
         self._tabla.grid(row=0, column=0, sticky="nsew")
         self._vacio = ctk.CTkLabel(marco, text="Elige una carpeta o un periodo para ver sus XML.",
                                   text_color=th.TEXTO_SECUNDARIO, fg_color=th.FONDO_TARJETA)
         self._vacio.place(relx=.5, rely=.5, anchor="center")
         self._resumen = ResumenOperacion(contenedor); self._resumen.grid(row=4, column=0, sticky="ew", pady=(12, 0))
         self._detalles_usados = False; self.al_alternar_detalles(self.app.detalles_visibles)
+
+    def _ajustar_archivo(self, evento):
+        posiciones = self._tabla.sheet.MT.col_positions
+        if len(posiciones) != 5:
+            return
+        ancho_actual = posiciones[-1] - posiciones[-2]
+        if ancho_actual == self._tabla.column("archivo", "width"):
+            ancho = max(280, evento.width - posiciones[-2] - 2)
+            self._tabla.ajustar_anchos({"archivo": ancho})
 
     def aplicar_modo_compacto(self, ancho_compacto: bool, alto_compacto: bool) -> None:
         self._contenedor.pack_configure(padx=8 if (ancho_compacto or alto_compacto) else 16, pady=8 if (ancho_compacto or alto_compacto) else 16)
@@ -106,22 +144,117 @@ class PantallaBoveda(ctk.CTkFrame):
         cliente = self.app.cliente_actual
         if not cliente:
             self.app.cambiar_cliente(); return
-        config = Config()
-        inicializar_boveda(config, cliente)
-        with Catalogo(self.app.db_path) as catalogo:
-            detalle = catalogo.obtener_cliente(cliente)
-        # Conservar XML de instalaciones anteriores sin volver a crear Masivo.
-        procesar_masivo(config, cliente, (detalle["rfc"] if detalle else "") or "")
-        self._cliente_lbl.configure(text=f"Cliente activo: {detalle['nombre'] if detalle else cliente} ({cliente})")
-        anios, meses = periodos_disponibles(config, cliente)
-        if self._anio.get() not in {"Todos", *anios}:
-            self._anio.set("Todos")
-        if self._mes.get() not in {"Todos", *(etiqueta_mes(mes) for mes in meses)}:
-            self._mes.set("Todos")
-        self._combo_anio.configure(values=["Todos", *anios]); self._combo_mes.configure(values=["Todos", *(etiqueta_mes(mes) for mes in meses)])
-        self._actualizar_estado_filtros()
-        self._actualizar_lista()
-        self._mostrar_instrucciones_si_corresponde()
+        if self._cliente_preparado == cliente:
+            self._actualizar_lista()
+            return
+        self._preparar_cliente(cliente)
+
+    def _preparar_cliente(self, cliente: str) -> None:
+        """Migra la carpeta heredada y prepara periodos fuera del hilo de Tk."""
+        if cliente in self._clientes_preparando:
+            return
+        self._clientes_preparando.add(cliente)
+        token = self._version_lista
+        por_pago = self._fecha_base.get() == "Fecha de pago (REP)"
+        self._bloquear_controles(True)
+        self._estado.configure(text="Preparando la Bóveda…")
+        self._resumen.mostrar("Revisando archivos y periodos…")
+        self._trabajos_carga += 1
+        self._iniciar_poll_carga()
+
+        def trabajo() -> None:
+            try:
+                config = Config()
+                inicializar_boveda(config, cliente)
+                with Catalogo(self.app.db_path) as catalogo:
+                    detalle = catalogo.obtener_cliente(cliente)
+                # La migración heredada puede leer muchos XML y modificar carpetas.
+                resultado = procesar_masivo(config, cliente, (detalle["rfc"] if detalle else "") or "")
+                anios, meses = periodos_disponibles(config, cliente, por_fecha_pago=por_pago)
+                self._cola_carga.put(("cliente", token, cliente, detalle, anios, meses, resultado))
+            except Exception as exc:
+                self._cola_carga.put(("error", token, cliente, exc))
+
+        threading.Thread(target=trabajo, daemon=True, name="conxml-vault-prepare").start()
+
+    def _iniciar_poll_carga(self) -> None:
+        if self._poll_carga_after is None:
+            try:
+                self._poll_carga_after = self.after(40, self._procesar_cola_carga)
+            except tk.TclError:
+                self._poll_carga_after = None
+
+    def _procesar_cola_carga(self) -> None:
+        self._poll_carga_after = None
+        try:
+            while True:
+                item = self._cola_carga.get_nowait()
+                self._trabajos_carga = max(0, self._trabajos_carga - 1)
+                tipo, token = item[:2]
+                if tipo in {"cliente", "error"}:
+                    self._clientes_preparando.discard(item[2])
+                if token != self._version_lista:
+                    continue
+                if tipo == "error":
+                    _, _, cliente, exc = item
+                    if cliente != self.app.cliente_actual:
+                        continue
+                    self._bloquear_controles(False)
+                    self._estado.configure(text="No se pudo preparar la Bóveda")
+                    self._resumen.mostrar("No se pudo preparar la Bóveda", tono="rojo", detalle=str(exc))
+                    self.app.registro(f"ERROR: Preparación de Bóveda ({cliente}): {exc}")
+                elif tipo == "error_lista":
+                    _, _, cliente, exc = item
+                    if cliente != self.app.cliente_actual:
+                        continue
+                    self._bloquear_controles(False)
+                    self._estado.configure(text="No se pudo leer la carpeta")
+                    self._resumen.mostrar("No se pudo leer la carpeta", tono="rojo", detalle=str(exc))
+                elif tipo == "cliente":
+                    _, _, cliente, detalle, anios, meses, _resultado = item
+                    if cliente != self.app.cliente_actual:
+                        continue
+                    self._cliente_preparado = cliente
+                    self._cliente_lbl.configure(text=f"Cliente activo: {detalle['nombre'] if detalle else cliente} ({cliente})")
+                    if self._anio.get() not in {"Todos", *anios}:
+                        self._anio.set("Todos")
+                    if self._mes.get() not in {"Todos", *(etiqueta_mes(mes) for mes in meses)}:
+                        self._mes.set("Todos")
+                    self._combo_anio.configure(values=["Todos", *anios])
+                    self._combo_mes.configure(values=["Todos", *(etiqueta_mes(mes) for mes in meses)])
+                    self._actualizar_estado_filtros()
+                    self._actualizar_lista()
+                    self._mostrar_instrucciones_si_corresponde()
+                elif tipo == "lista":
+                    _, _, archivos, externo, filas, periodos = item
+                    if externo != self._origen_externo or self.app.cliente_actual != self._cliente_preparado:
+                        continue
+                    self._archivos_actuales = archivos
+                    if periodos is not None:
+                        anios, meses = periodos
+                        self._combo_anio.configure(values=["Todos", *anios])
+                        self._combo_mes.configure(values=["Todos", *(etiqueta_mes(m) for m in meses)])
+                    self._lote_lista = {
+                        "token": token,
+                        "borrar": list(self._tabla.get_children()),
+                        "filas": filas,
+                        "indice": 0,
+                        "externo": externo,
+                    }
+                    self._procesar_lote_lista(token)
+        except queue.Empty:
+            pass
+        if self._trabajos_carga:
+            self._iniciar_poll_carga()
+
+    def _bloquear_controles(self, bloqueados: bool) -> None:
+        estado = "disabled" if bloqueados else "normal"
+        for widget in (self._entrada_origen, self._btn_examinar, self._btn_leer,
+                       self._combo_direccion, self._combo_anio, self._combo_mes, self._combo_fecha_base, self._btn_cargar):
+            try:
+                widget.configure(state=estado)
+            except (AttributeError, tk.TclError):
+                pass
 
     def _mostrar_instrucciones_si_corresponde(self) -> None:
         if instrucciones_boveda_ocultas(Config()) or self._dialogo_instrucciones is not None:
@@ -151,7 +284,7 @@ class PantallaBoveda(ctk.CTkFrame):
             "1. Pulsa Examinar y elige cualquier carpeta que contenga archivos XML.",
             "2. Para la Bóveda, selecciona Emitidos o Recibidos; después elige año y mes.",
             "3. Revisa la lista de XML que corresponde a tu selección.",
-            "4. Pulsa Cargar selección para llevar esos XML a Administración de XML.",
+            "4. Pulsa Cargar selección: los XML pasarán a XML 4.0, pagos o nómina según su tipo.",
         )
         tarjeta = PanelCard(contenido)
         tarjeta.pack(fill="x", pady=(0, 16))
@@ -222,32 +355,79 @@ class PantallaBoveda(ctk.CTkFrame):
         self._combo_mes.configure(state="normal")
 
     def _actualizar_lista(self) -> None:
-        if self._origen_externo and self._origen.get().strip():
-            carpeta = Path(self._origen.get().strip())
-            archivos = sorted(
-                archivo for archivo in carpeta.rglob("*")
-                if archivo.is_file() and archivo.suffix.lower() == ".xml"
-            ) if carpeta.is_dir() else []
-        elif not self.app.cliente_actual:
-            archivos = []
-        else:
-            archivos = seleccionar_xmls(
-                Config(), self.app.cliente_actual, self._direccion.get(),
-                self._anio.get(), self._mes.get().split("-", 1)[0],
-            )
-        self._archivos_actuales = archivos
-        if archivos:
-            self._vacio.place_forget()
-        else:
-            self._vacio.place(relx=.5, rely=.5, anchor="center")
-        for item in self._tabla.get_children(): self._tabla.delete(item)
-        for archivo in archivos:
-            self._tabla.insert("", "end", values=self._fila_archivo(archivo))
-        origen = " en la carpeta seleccionada" if self._origen_externo else ""
-        self._estado.configure(text=f"{len(archivos)} XML seleccionables{origen}")
+        self._version_lista += 1
+        token = self._version_lista
+        externo = self._origen_externo
+        origen = self._origen.get().strip() if externo else ""
+        cliente = self.app.cliente_actual
+        direccion, anio = self._direccion.get(), self._anio.get()
+        mes = self._mes.get().split("-", 1)[0]
+        por_pago = self._fecha_base.get() == "Fecha de pago (REP)"
+        self._lote_lista = None
+        self._bloquear_controles(True)
+        self._estado.configure(text="Buscando XML…")
+        self._trabajos_carga += 1
+        self._iniciar_poll_carga()
 
-    def _fila_archivo(self, archivo: Path) -> tuple[str, str, str, str]:
-        if self._origen_externo:
+        def trabajo() -> None:
+            try:
+                periodos = None
+                if externo:
+                    carpeta = Path(origen)
+                    archivos = sorted(
+                        archivo for archivo in carpeta.rglob("*")
+                        if archivo.is_file() and archivo.suffix.lower() == ".xml"
+                    ) if carpeta.is_dir() else []
+                    if por_pago:
+                        archivos = filtrar_xmls_por_pago(archivos, anio, mes)
+                elif cliente:
+                    archivos = seleccionar_xmls(Config(), cliente, direccion, anio, mes, por_fecha_pago=por_pago)
+                    periodos = periodos_disponibles(Config(), cliente, por_fecha_pago=por_pago)
+                else:
+                    archivos = []
+                filas = [(archivo, self._fila_archivo(archivo, externo)) for archivo in archivos]
+                self._cola_carga.put(("lista", token, archivos, externo, filas, periodos))
+            except Exception as exc:
+                self._cola_carga.put(("error_lista", token, cliente, exc))
+
+        threading.Thread(target=trabajo, daemon=True, name="conxml-vault-list").start()
+
+    def _procesar_lote_lista(self, token: int | None = None) -> None:
+        lote = self._lote_lista
+        if (lote is None or lote["token"] != self._version_lista
+                or (token is not None and token != lote["token"])):
+            return
+        tabla = self._tabla
+        restantes = lote["borrar"]
+        if restantes:
+            tabla.delete(*restantes)
+            restantes.clear()
+        filas = lote["filas"]
+        inicio = lote["indice"]
+        final = min(inicio + 100, len(filas))
+        for _archivo, valores in filas[inicio:final]:
+            tabla.insert("", "end", values=valores)
+        lote["indice"] = final
+        if final == len(filas):
+            externos = lote["externo"]
+            if filas:
+                self._vacio.place_forget()
+            else:
+                self._vacio.place(relx=.5, rely=.5, anchor="center")
+            sufijo = " en la carpeta seleccionada" if externos else ""
+            self._estado.configure(text=f"{len(filas)} XML seleccionables{sufijo}")
+            self._lote_lista = None
+            self._bloquear_controles(False)
+            return
+        try:
+            self.after(1, lambda actual=lote["token"]: self._procesar_lote_lista(actual))
+        except tk.TclError:
+            self._lote_lista = None
+
+    def _fila_archivo(self, archivo: Path, externo: bool | None = None) -> tuple[str, str, str, str]:
+        if externo is None:
+            externo = self._origen_externo
+        if externo:
             return ("Carpeta", "—", "—", archivo.name)
         partes = archivo.parts
         if len(partes) >= 2 and partes[-2].isdigit() and len(partes[-2]) == 4:
@@ -259,6 +439,8 @@ class PantallaBoveda(ctk.CTkFrame):
         return ("—", "—", "—", archivo.name)
 
     def _cargar_seleccion(self) -> None:
+        if self._trabajos_carga or self._lote_lista is not None:
+            return
         if not self.app.cliente_actual:
             self.app.cambiar_cliente()
             return
@@ -266,23 +448,30 @@ class PantallaBoveda(ctk.CTkFrame):
         if not archivos:
             messagebox.showinfo("Bóveda", "No hay XML para la selección actual.", parent=self); return
         ajustes = self.app._pantallas.get("ajustes")
-        limpiar = ajustes.limpiar_al_leer.get() if ajustes else True
+        limpiar = ajustes.limpiar_al_leer.get() if ajustes else False
         self._detalles_usados = True; self.app.mostrar_detalles(True); self._resumen.mostrar("Cargando selección en el catálogo…")
         cliente = self.app.cliente_actual
-        self.app.ejecutar(lambda: self._run_carga(archivos, limpiar, cliente), self._presentar_carga, "Cargando XML seleccionados")
+        periodo_pago = ((self._anio.get(), self._mes.get().split("-", 1)[0])
+                        if self._fecha_base.get() == "Fecha de pago (REP)" else None)
+        self.app.ejecutar(lambda: self._run_carga(archivos, limpiar, cliente, periodo_pago=periodo_pago), self._presentar_carga, "Cargando XML seleccionados")
 
-    def _run_carga(self, archivos: list[Path], limpiar: bool, cliente: str | None = None):
+    def _run_carga(self, archivos: list[Path], limpiar: bool, cliente: str | None = None, *, periodo_pago: tuple[str, str] | None = None):
+        cliente = cliente or self.app.cliente_actual
         with Catalogo(self.app.db_path) as catalogo:
-            return importar_carpetas(catalogo, archivos, cliente or self.app.cliente_actual, limpiar_antes=limpiar)
+            resultado = importar_carpetas(catalogo, archivos, cliente, limpiar_antes=limpiar)
+            catalogo.guardar_seleccion_boveda(cliente, resultado.uuids, periodo_pago=periodo_pago)
+            return resultado
 
     def _presentar_carga(self, resultado) -> None:
         self.app.actualizar_resumen()
-        for clave in ("admin40", "pagos", "nomina"):
-            visor = self.app._pantallas.get(clave)
-            if visor:
-                visor._cliente_cargado = self.app.cliente_actual
+        if resultado.cliente == self.app.cliente_actual:
+            for clave in ("admin40", "pagos", "nomina"):
+                # Los visores se crean bajo demanda. Prepararlos aquí también
+                # elimina búsquedas de la sesión anterior que ocultarían el lote.
+                visor = self.app._pantallas.get(clave) or self.app._crear_pantalla(clave)
+                visor._cliente_cargado = resultado.cliente
                 visor._limpiar_filtros()
-        hay_visibles = resultado.procesados > resultado.errores and any(self.app._pantallas[c]._tabla.get_children() for c in ("admin40", "pagos", "nomina") if c in self.app._pantallas)
+        hay_visibles = bool(resultado.uuids)
         self._resumen.mostrar("Selección cargada" if hay_visibles else "No se cargaron comprobantes visibles", tono="rojo" if resultado.errores else "verde", detalle=f"Procesados: {resultado.procesados} | Insertados: {resultado.insertados} | Ya existentes: {resultado.omitidos} | Vinculados al cliente: {resultado.asociados} | Errores: {resultado.errores}. Abre XML 4.0, pagos o nómina para verlos.")
 
         if resultado.detalle_errores:

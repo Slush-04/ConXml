@@ -102,12 +102,16 @@ def exportar_pagos(
     catalogo: Catalogo,
     destino: str | Path,
     cliente: str | None = None,
+    seleccion_boveda: bool = False,
+    *, desde_pago: str | None = None, hasta_pago: str | None = None,
 ) -> Path:
     """Genera un Excel de conciliación de pagos y devuelve la ruta."""
     destino = Path(destino)
-    pagos = catalogo.consultar_pagos(cliente=cliente)
-    comprobantes = {f["uuid"]: f for f in catalogo.consulta(cliente=cliente)}
-    todo = {f["uuid"]: f for f in catalogo.consulta()}
+    rango = {k: v for k, v in dict(desde_pago=desde_pago, hasta_pago=hasta_pago).items() if v is not None}
+    pagos = catalogo.consultar_pagos(cliente=cliente, seleccion_boveda=seleccion_boveda, **rango)
+    doctos_por_pago = catalogo.consultar_doctos_agrupados(cliente=cliente, seleccion_boveda=seleccion_boveda, **rango)
+    comprobantes = {f["uuid"]: f for f in catalogo.consulta(cliente=cliente, seleccion_boveda=seleccion_boveda, **rango)}
+    todo = comprobantes if seleccion_boveda else {f["uuid"]: f for f in catalogo.consulta()}
 
     wb = Workbook()
     ws = wb.active
@@ -125,7 +129,7 @@ def exportar_pagos(
         datos["pagos"] += 1
         datos["monto"] += _numero(pago["monto"]) or 0
 
-        for doc in catalogo.consultar_doctos(pago["id"]):
+        for doc in doctos_por_pago.get(pago["id"], ()):
             factura = todo.get(doc["uuid_doc"])
             insoluble = _numero(doc["imp_saldo_insoluto"]) or 0
             if insoluble > 0:

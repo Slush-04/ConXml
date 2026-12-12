@@ -1,7 +1,7 @@
 """Actualizaciones voluntarias desde Releases públicos, nunca desde commits.
 
 Soporta actualización directa mediante paquete ZIP (conxml.exe y conxml-cli.exe)
-con validación SHA-256, reemplazo seguro mediante helper desacoplado, rollback
+con firma Ed25519 y validación SHA-256, reemplazo seguro mediante helper desacoplado, rollback
 automático en caso de fallo, y preservación total de datos del usuario.
 Conserva el instalador interactivo como método de instalación inicial y rescate.
 """
@@ -28,6 +28,8 @@ import requests
 from conxml import __version__
 from conxml.config import Config
 from conxml.windows_process import launch_powershell
+from conxml.update_signatures import MAX_SIGNATURE, SignatureError, verify_signature
+from conxml.update_trust import TRUSTED_UPDATE_KEYS
 
 REPOSITORY = "Slush-04/ConXml"
 LATEST_URL = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
@@ -53,6 +55,7 @@ class Release:
     name: str
     kind: str = "zip"  # "zip" para reemplazo directo o "installer" para setup interactivo
     notes: str = ""
+    signature: bytes = b""
 
 
 # Esperar también al bootloader onefile y al CLI; el PID de la GUI no basta.
@@ -100,9 +103,15 @@ def generar_script_actualizador(
     ready_file: Path | None = None,
     show_completion: bool = True,
     release_notes: str = "",
+    expected_hashes: dict[str, str] | None = None,
 ) -> Path:
     """Genera el script PowerShell que reemplaza los binarios tras el cierre de ConXml."""
     safe_notes = release_notes[:1400].replace("'", "''")
+    hashes = expected_hashes or {}
+    if any(name not in {'conxml.exe', 'conxml-cli.exe'} or not re.fullmatch(r'[0-9a-f]{64}', digest)
+           for name, digest in hashes.items()):
+        raise UpdateError('Hashes de ejecutables inválidos.')
+    powershell_hashes = '; '.join(f"'{name}' = '{digest}'" for name, digest in hashes.items())
     contenido = f"""# Script de actualización desatendida para ConXml
 param(
     [Parameter(Mandatory=$false)][int]$ParentPid = {parent_pid},
@@ -115,6 +124,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $releaseNotes = '{safe_notes}'
+$expectedHashes = @{{{powershell_hashes}}}
 
 function Write-Log($msg) {{
     $timestamp = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
@@ -332,6 +342,10 @@ try {{
             (Get-Item -LiteralPath $origen).Length -le 0) {{
             throw "El paquete no contiene un $f válido."
         }}
+        if ($expectedHashes.ContainsKey($f) -and
+            (Get-VerifiedSha256 $origen) -ne $expectedHashes[$f]) {{
+            throw "El archivo $f cambió después de verificar la firma."
+        }}
     }}
     foreach ($f in $archivos) {{
         $actual = Join-Path $TargetDir $f
@@ -354,6 +368,10 @@ try {{
             Set-UpdateStatus "Instalando $f..." 45
             $changed += $f
             Copy-WithRetry $origen (Join-Path $TargetDir $f)
+            if ($expectedHashes.ContainsKey($f) -and
+                (Get-VerifiedSha256 (Join-Path $TargetDir $f)) -ne $expectedHashes[$f]) {{
+                throw "El archivo instalado $f no coincide con el paquete firmado."
+            }}
             Write-Log "Instalado $f"
         }}
     }}
@@ -420,12 +438,13 @@ if ($null -ne $form) {{ $form.Close() }}
     return script_path
 
 
-def _extraer_paquete_seguro(archivo: zipfile.ZipFile, destino: Path) -> None:
+def _extraer_paquete_seguro(archivo: zipfile.ZipFile, destino: Path) -> dict[str, str]:
     """Extrae solo los dos binarios esperados, sin rutas arbitrarias."""
     permitidos = {"conxml.exe", "conxml-cli.exe"}
     encontrados: set[str] = set()
     total_descomprimido = 0
     destino_resuelto = destino.resolve()
+    hashes: dict[str, str] = {}
 
     for info in archivo.infolist():
         ruta = PurePosixPath(info.filename)
@@ -447,18 +466,24 @@ def _extraer_paquete_seguro(archivo: zipfile.ZipFile, destino: Path) -> None:
         if destino_resuelto not in objetivo.parents:
             raise UpdateError("Ruta de extracción fuera del directorio temporal.")
         with archivo.open(info, "r") as origen, objetivo.open("wb") as salida:
-            shutil.copyfileobj(origen, salida, length=1024 * 1024)
+            digest = hashlib.sha256()
+            for block in iter(lambda: origen.read(1024 * 1024), b''):
+                digest.update(block)
+                salida.write(block)
+            hashes[ruta.name] = digest.hexdigest()
         encontrados.add(ruta.name)
 
     if encontrados != permitidos:
         raise UpdateError("El paquete debe contener conxml.exe y conxml-cli.exe.")
+    return hashes
 
 
 class Updater:
-    def __init__(self, cache: Path, *, current: str = __version__, session=None):
+    def __init__(self, cache: Path, *, current: str = __version__, session=None, trusted_keys=None):
         self.cache = cache
         self.current = current
         self.session = session or requests.Session()
+        self.trusted_keys = dict(TRUSTED_UPDATE_KEYS if trusted_keys is None else trusted_keys)
         # Solo código fuente permite el servidor de demostración; un .exe lo ignora.
         self.demo = os.environ.get("CONXML_UPDATE_DEMO_URL", "") if not getattr(sys, "frozen", False) else ""
         if self.demo and not self._local(self.demo):
@@ -493,18 +518,43 @@ class Updater:
             return response
         raise UpdateError("Demasiadas redirecciones.")
 
+    def _document(self, url, *, asset=False, limit=1024 * 1024):
+        with self._get(url, asset=asset, stream=True) as response:
+            if response.status_code == 404 and not asset:
+                return None
+            response.raise_for_status()
+            raw = bytearray()
+            deadline = time.monotonic() + 30
+            for block in response.iter_content(4096):
+                raw.extend(block)
+                if len(raw) > limit or time.monotonic() > deadline:
+                    raise UpdateError("Documento de actualización demasiado grande o lento.")
+            return bytes(raw)
+
+    def _verify_release(self, release):
+        # La demo en código fuente no puede instalar un Setup real. Los binarios
+        # ignoran CONXML_UPDATE_DEMO_URL y siempre exigen la firma de producción.
+        if self.demo and not release.signature:
+            return
+        if version_tuple(release.version) <= version_tuple(self.current):
+            raise UpdateError("La actualización debe ser posterior a la versión instalada.")
+        expected = dict(repository=REPOSITORY, version=release.version, name=release.name,
+                        kind=release.kind, size=release.size, sha256=release.sha256)
+        try:
+            verify_signature(release.signature, self.trusted_keys, expected=expected)
+        except SignatureError as exc:
+            raise UpdateError("La actualización no tiene una firma de publicación válida. No se instalará.") from exc
+
     @technical_diagnostic('update_check_failed')
     def check(self) -> Release | None:
         if not self.demo and (sys.platform != "win32" or platform.machine().lower() not in {"amd64", "x86_64"}):
             return None
         try:
-            with self._get(self.demo or LATEST_URL) as response:
-                if response.status_code == 404:
-                    return None
-                response.raise_for_status()
-                if len(response.content) > 1024 * 1024:
-                    raise UpdateError("Respuesta de versiones demasiado grande.")
-                data = response.json()
+            import json
+            raw = self._document(self.demo or LATEST_URL)
+            if raw is None:
+                return None
+            data = json.loads(raw)
             if data.get("draft") or data.get("prerelease"):
                 return None
             version = data["tag_name"].removeprefix("v")
@@ -541,14 +591,27 @@ class Updater:
                 notes = data.get("body") or ""
                 if not isinstance(notes, str):
                     notes = ""
-                return Release(version, url, digest[7:], size, name, kind=kind, notes=notes[:5000].strip())
+                signature = b""
+                if not self.demo:
+                    sidecar = assets_by_name.get(name + '.sig.json')
+                    if not sidecar or type(sidecar.get('size')) is not int or not 0 < sidecar['size'] <= MAX_SIGNATURE:
+                        raise UpdateError("La versión publicada no incluye la firma de actualización.")
+                    signature_url = url + '.sig.json'
+                    if sidecar.get('browser_download_url') != signature_url:
+                        raise UpdateError("La firma no pertenece a la versión publicada.")
+                    signature = self._document(signature_url, asset=True, limit=MAX_SIGNATURE)
+                release = Release(version, url, digest[7:], size, name, kind=kind,
+                                  notes=notes[:5000].strip(), signature=signature)
+                self._verify_release(release)
+                return release
 
             return None
-        except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as exc:
+        except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
             raise UpdateError("No se pudo consultar la actualización. Puedes reintentar con conexión.") from exc
 
     @technical_diagnostic('update_download_failed')
     def download(self, release: Release, progress=None) -> Path:
+        self._verify_release(release)
         self.cache.mkdir(parents=True, exist_ok=True)
         valid_names = (
             f"ConXml-{release.version}-windows-x64.zip",
@@ -591,6 +654,7 @@ class Updater:
         parent_pid: int | None = None,
     ) -> Path:
         """Extrae el paquete de actualización, valida los binarios y lanza el helper de sustitución."""
+        self._verify_release(release)
         if path.resolve() != (self.cache / release.name).resolve():
             raise UpdateError("Ruta del archivo de actualización inválida.")
 
@@ -598,25 +662,28 @@ class Updater:
         with path.open("rb") as source:
             for block in iter(lambda: source.read(1024 * 1024), b""):
                 h.update(block)
-        if path.stat().st_size != release.size or h.hexdigest() != release.sha256:
-            raise UpdateError("El archivo de actualización cambió después de descargarlo.")
+            if source.tell() != release.size or h.hexdigest() != release.sha256:
+                raise UpdateError("El archivo de actualización cambió después de descargarlo.")
 
-        if release.kind == "installer" or path.name.endswith(".exe"):
-            self.launch(release, path)
-            return path
+            if release.kind == "installer" or path.name.endswith(".exe"):
+                self.launch(release, path)
+                return path
 
-        staging_dir = self.cache / "staging" / release.version
-        if staging_dir.exists():
-            shutil.rmtree(staging_dir, ignore_errors=True)
-        staging_dir.mkdir(parents=True, exist_ok=True)
+            staging_dir = self.cache / "staging" / release.version
+            if staging_dir.exists():
+                shutil.rmtree(staging_dir, ignore_errors=True)
+            staging_dir.mkdir(parents=True, exist_ok=True)
 
-        try:
-            with zipfile.ZipFile(path, "r") as z:
-                _extraer_paquete_seguro(z, staging_dir)
-        except UpdateError:
-            raise
-        except (zipfile.BadZipFile, OSError) as exc:
-            raise UpdateError(f"Archivo de actualización no es un ZIP válido: {exc}") from exc
+            try:
+                # Extraer desde el mismo descriptor que se verificó, incluso si
+                # alguien sustituye la ruta de caché durante la preparación.
+                source.seek(0)
+                with zipfile.ZipFile(source, "r") as z:
+                    expected_hashes = _extraer_paquete_seguro(z, staging_dir)
+            except UpdateError:
+                raise
+            except (zipfile.BadZipFile, OSError) as exc:
+                raise UpdateError(f"Archivo de actualización no es un ZIP válido: {exc}") from exc
 
         exe_staging = staging_dir / "conxml.exe"
         if not exe_staging.is_file() or exe_staging.stat().st_size == 0:
@@ -646,6 +713,7 @@ class Updater:
             expected_version=release.version,
             ready_file=ready_file,
             release_notes=release.notes,
+            expected_hashes=expected_hashes,
         )
 
         if sys.platform == "win32" and not self.demo and getattr(sys, "frozen", False):
@@ -677,6 +745,7 @@ class Updater:
         """Lanza el instalador interactivo como método alternativo o de rescate."""
         if self.demo or sys.platform != "win32" or not getattr(sys, "frozen", False):
             raise UpdateError("Instalación disponible solo en ConXml empaquetado para Windows.")
+        self._verify_release(release)
         if path.resolve() != (self.cache / release.name).resolve():
             raise UpdateError("Ruta del instalador inválida.")
         h = hashlib.sha256()
@@ -695,6 +764,7 @@ class Updater:
         helper.write_text(
             "$ErrorActionPreference = 'Stop'\n"
             f"$installer = '{quote(path)}'\n"
+            f"$expectedInstallerHash = '{release.sha256}'\n"
             f"$TargetDir = '{quote(target)}'\n"
             f"$LogFile = '{quote(log_file)}'\n"
             "$env:PYINSTALLER_RESET_ENVIRONMENT = '1'\n"
@@ -703,6 +773,7 @@ class Updater:
             f"    Wait-Process -Id {os.getpid()} -Timeout 60 -ErrorAction SilentlyContinue\n"
             + WAIT_INSTALLED_PROCESSES + "\n"
             "    Wait-InstalledProcesses\n"
+            "    if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedInstallerHash) { throw 'El instalador cambio despues de verificar la firma.' }\n"
             # Fijar destino para evitar actualizar otra instalación del registro.
             '    $arguments = @("/DIR=`"$TargetDir`"", "/LOG=`"$LogFile`"")\n'
             "    $setup = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru\n"

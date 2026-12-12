@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 
 MARCA = '__CONXML_BASE__/'
 EXCLUIDOS = {'respaldos', 'cache', '__pycache__'}
+MAX_MANIFEST = 4 * 1024 * 1024
 
 
 @dataclass
@@ -108,15 +109,28 @@ def restaurar_respaldo(archivo: Path, base: Path) -> Path:
                 raise ValueError('Respaldo inválido: manifiesto ausente o archivos duplicados.')
             for info in z.infolist():
                 path = PurePosixPath(info.filename)
-                if path.is_absolute() or '..' in path.parts or '\\' in info.filename or ':' in info.filename or info.is_dir():
+                if (path.is_absolute() or not path.parts or any(p in {'', '.', '..'} for p in path.parts)
+                        or '\\' in info.filename or ':' in info.filename or info.is_dir()
+                        or (info.external_attr >> 16) & 0o170000 == 0o120000):
                     raise ValueError('El respaldo contiene una ruta no permitida.')
+            if z.getinfo('manifest.json').file_size > MAX_MANIFEST:
+                raise ValueError('El manifiesto del respaldo es demasiado grande.')
             if sum(i.file_size for i in z.infolist()) > max(shutil.disk_usage(stage).free // 2, 0):
                 raise ValueError('No hay suficiente espacio para restaurar con seguridad.')
-            manifest = json.loads(z.read('manifest.json'))
+            with z.open('manifest.json') as stream:
+                raw_manifest = stream.read(MAX_MANIFEST + 1)
+            if len(raw_manifest) > MAX_MANIFEST:
+                raise ValueError('El manifiesto del respaldo es demasiado grande.')
+            manifest = json.loads(raw_manifest)
+            if not isinstance(manifest, dict):
+                raise ValueError('Manifiesto de respaldo inválido.')
             if manifest.get('formato') != 'conxml-respaldo' or manifest.get('version') != 1:
                 raise ValueError('Formato de respaldo incompatible.')
             archivos = manifest.get('archivos', {})
-            if not isinstance(archivos, dict) or set(nombres) != set(archivos) | {'manifest.json'} or 'catalogo.db' not in archivos:
+            if (not isinstance(archivos, dict) or set(nombres) != set(archivos) | {'manifest.json'}
+                    or 'catalogo.db' not in archivos or any(
+                        not isinstance(v, str) or len(v) != 64 or any(c not in '0123456789abcdef' for c in v)
+                        for v in archivos.values())):
                 raise ValueError('El contenido no coincide con el manifiesto.')
             for nombre, esperado in archivos.items():
                 destino = stage / nombre
@@ -131,7 +145,7 @@ def restaurar_respaldo(archivo: Path, base: Path) -> Path:
             for uuid, ruta in db.execute('SELECT uuid, ruta FROM comprobantes').fetchall():
                 if ruta.startswith(MARCA):
                     rel = ruta[len(MARCA):]
-                    if rel not in archivos:
+                    if rel not in archivos or not (stage / rel).is_file():
                         raise ValueError('El catálogo referencia un archivo ausente.')
                     db.execute('UPDATE comprobantes SET ruta=? WHERE uuid=?', (str(base / rel), uuid))
             db.commit()

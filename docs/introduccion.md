@@ -16,8 +16,9 @@ El reproductor se supervisa sin bloquear Tk y se cierra si se destruye la aplica
 
 ## Desarrollo y compilación
 
-El proyecto editable está en `videos/conxml-introduccion`. El MP4 exportado se
-copia a `src/conxml/ui/assets/introduccion.mp4`. `conxml.spec` incluye ese archivo
+El proyecto editable `videos/conxml-introduccion` se conserva en el archivo externo
+de desarrollo indicado en [Organización](orden-carpetas.md). El MP4 final pertenece
+a `src/conxml/ui/assets/introduccion.mp4`. `conxml.spec` incluye ese archivo
 y el script de Windows; en macOS compila el reproductor Swift con `swiftc`.
 `./scripts/build_mac.sh` genera `dist/ConXml.app` con todos los recursos.
 

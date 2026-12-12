@@ -1,61 +1,60 @@
-# Orden de carpetas de ConXml — 12 de octubre de 2026
+# Organización del repositorio
 
-Se revisaron las carpetas del proyecto, sus tamaños, referencias en código y scripts,
-archivos de configuración y duplicados exactos de documentos y datos fuera de
-entornos, compilaciones y dependencias. No se borraron datos ni se descartaron cambios locales.
+Revisión del 18 de octubre de 2026. El repositorio activo conserva aplicación,
+pruebas, herramientas de distribución, configuración pública, documentación
+vigente y la página web. No se reescribió el historial de Git.
 
-## Estructura actual
+## Carpetas activas
 
-| Carpeta | Uso / decisión |
-|---|---|
-| `src/` | Código activo. Se retiraron cachés de Python. |
-| `tests/` | Pruebas y fixtures. Se retiraron cachés. |
-| `scripts/` | Ejecución, compilación, instaladores y mantenimiento. |
-| `docs/` | Documentación, investigaciones e ideas. |
-| `docs/configuraciones/` | Guías antes situadas en la raíz como `configuraciones/`. |
-| `docs/historico/` | Planes, listas de tareas y handoff antiguos; conservar como contexto histórico. |
-| `docs/administracion/` | Carta de aceptación del servicio. |
-| `data/` | Catálogo, clientes, bóveda, preferencias, exportaciones, respaldos y caché PDF. Conservar. |
-| `data/importaciones/xml-legado/` | Los 30 XML antes situados en `3/`. No se borraron. |
-| `.venv-mac/` | Entorno usado por el lanzador local y compilación macOS. |
-| `build/native/` | Herramientas nativas usadas por la introducción y visor. Conservar. |
-| `dist/` | Aplicaciones macOS, CLI y entregables Windows. Conservar porque no se confirmó cuáles se distribuyen. |
-| `installer/` | Configuración del instalador. |
-| `coordination/` y `tools/` | Integración de coordinación pendiente de revisión; tiene referencias activas. |
-| `logs/` | Registro reciente; conservar para diagnóstico e ignorar en Git. |
-| `videos/` | Proyecto y video de introducción usados por la aplicación. Sin modificaciones. |
-| `.github/` | Automatización de releases. |
-| `.git/` | Historial y cambios locales. |
+| Ruta | Contenido |
+| --- | --- |
+| `src/conxml/` | Código y recursos que utiliza la aplicación. |
+| `tests/` | Pruebas y muestras sintéticas; se conservan para mantenimiento. |
+| `scripts/` | Compilación, versiones, firmas, pruebas de instalación y empaquetado web. |
+| `installer/` | Configuración del instalador Windows. |
+| `config/` | Configuración pública de distribución; no claves privadas. |
+| `data/configuraciones/` | Configuraciones predeterminadas versionadas. |
+| `web/` | HTML, CSS, JavaScript y recursos finales de la página. |
+| `docs/` | Guías de uso, arquitectura, seguridad y publicación. |
+| `.github/workflows/` | Compilación, publicación y alojamiento actual de la web. |
 
-## Retirado a respaldo externo
+Los datos de trabajo, entornos, `build/`, `dist/` y registros permanecen en disco y
+están ignorados por Git. En `data/` solo se admiten las configuraciones JSON
+predeterminadas; el expediente fiscal completo queda fuera del control de versiones.
 
-Ruta: `../ConXml-respaldo-orden-2026-10-12/`.
+## Archivo externo recuperable
 
-- `.venv` era un entorno de Windows copiado a macOS; los scripts Windows lo recrean si falta.
-- Compilaciones PyInstaller anteriores, incluidas variantes de depuración. Se conserva `build/native/`.
-- Cinco archivos `.spec` de variantes antiguas; se conserva `conxml.spec`.
-- Cachés de pruebas/Python y archivos `.DS_Store` fuera del proyecto de video y del entorno activo.
-- `updates/` estaba vacía.
+Carpeta hermana del proyecto:
 
-Se retiraron aproximadamente 246 MiB del proyecto. El respaldo sigue ocupando
-espacio en el disco: esta operación organiza, no libera ese espacio permanentemente.
-Cada movimiento, ruta original y destino está registrado en `movimientos.json`
-dentro del respaldo. Para deshacer un movimiento, devolver su destino a su origen,
-comprobando antes que no haya nuevos archivos en la ruta original.
+```text
+../ConXml-archivo-desarrollo-2026-10-18-001926/
+```
 
-## Duplicados y límites
+Se trasladaron 19 elementos o grupos con 457 archivos, aproximadamente 20.9 MiB.
+Cada archivo trasladado se verificó con SHA-256 después del movimiento. El registro
+`movimientos.json` conserva rutas originales, destinos, tamaños y hashes.
+El README anterior se copió como `README-proyecto-anterior.md` en ese mismo archivo.
 
-Dos preferencias JSON tienen contenido idéntico, pero corresponden a tablas distintas:
-se conservaron ambas. `AGENTS.md` y `CLAUDE.md` del video también coinciden y sirven
-a herramientas distintas. No se dedujo que datos o entregables fueran prescindibles
-solo por su fecha. No se compararon por hash todos los ejecutables y dependencias.
+Material apartado:
 
-Se actualizaron las referencias activas a la documentación trasladada y se añadieron
-`logs/`, `data/cache/` y `data/importaciones/` a `.gitignore`. Los cambios previos de
-código y preferencias se conservaron. Los documentos históricos pueden describir
-la estructura y los resultados de pruebas de su época.
+- `videos/`: proyectos editables, audios, capturas y renders de desarrollo.
+- `coordination/`, `tools/` y `.ai-work/`: coordinación y resultados de agentes.
+- Documentación histórica, ideas, investigaciones e informes anteriores.
+- Scripts manuales de comprobación de datos y herramientas de agentes que no usa
+  la compilación ni la aplicación.
+- PDF generados en `output/` y metadatos del Finder de la raíz.
 
-Validación: todos los destinos del registro existen, el lanzador conserva su entorno,
-los datos y aplicaciones siguen presentes y el archivo Python cuya referencia se
-actualizó mantiene sintaxis válida. No se ejecutó la interfaz ni toda la batería de
-pruebas porque no se cambió comportamiento de la aplicación.
+Los videos finales que sirve la página permanecen en `web/assets/videos/`.
+Los recursos activos de la aplicación pertenecen a `src/conxml/ui/assets/`.
+La antigua integración MCP de coordinación queda archivada: si se vuelve a
+utilizar, hay que restaurarla antes de usar sus rutas anteriores.
+
+Para restaurar un elemento, consulta su registro en `movimientos.json` y devuelve
+el destino a la ruta original. Comprueba que no haya archivos nuevos antes de
+sobrescribir. El archivo externo no se incluye en un clon de GitHub; conserva una
+copia privada si quieres disponer de él en otro equipo.
+
+Los movimientos locales se reflejarán en GitHub cuando se confirme y publique el
+cambio correspondiente. Retirar archivos de la revisión actual no los elimina de
+commits antiguos. El respaldo de la organización anterior del 12 de octubre
+permanece en `../ConXml-respaldo-orden-2026-10-12/`.

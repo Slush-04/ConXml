@@ -19,6 +19,8 @@ def test_gate_respects_operation_and_existing_dialog(busy, dialog, show):
     view.client = Mock()
     view.client.allowed.return_value = False
     view.window = None
+    view.busy = False
+    view.client.pending_notice.return_value = None
     view.events = queue.Queue()
     view.show = Mock()
     view.poll()
@@ -45,6 +47,7 @@ def test_activation_dialog_opens_and_continues_only_after_validation(monkeypatch
     except tk.TclError:
         pytest.skip('sin display')
     client = Mock()
+    client.pending_notice.return_value = None
     client.error = 'Activación pendiente'
     client.allowed.return_value = False
     monkeypatch.setattr(ui, 'get_client', lambda: client)

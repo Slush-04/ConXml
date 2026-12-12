@@ -1,7 +1,7 @@
 """Tabla de solo lectura con selección de celdas y páginas de 150 filas.
 
-Mantiene los resultados completos para ordenar y operar sobre la vista filtrada,
-pero entrega a tksheet únicamente la página actual.
+Admite datos locales o páginas obtenidas de SQLite. En modo remoto solo conserva
+las filas de la página actual; las operaciones sobre toda la vista pertenecen al lector.
 """
 import tkinter as tk
 from types import SimpleNamespace
@@ -24,13 +24,19 @@ class TablaVisor(tk.Frame):
         self._filas = {}
         self._orden = []
         self._pagina = 0
+        self._pagina_solicitada = None
+        self._total_remoto = None
+        self._cargar_pagina = None
         self._paginacion_automatica = paginacion_automatica
         self._siguiente_id = 0
         self._orden_columna = None
         self._orden_desc = False
         self._pendiente = None
-        self._acumulado_touchpad_x = 0
-        self._acumulado_touchpad_y = 0
+        self._delta_touchpad_x_pendiente = 0.0
+        self._delta_touchpad_y_pendiente = 0.0
+        self._unidades_x_pendientes = 0
+        self._unidades_y_pendientes = 0
+        self._desplazamiento_pendiente = None
         self.rowconfigure(0, weight=1)
         self.columnconfigure(0, weight=1)
         self.sheet = Sheet(
@@ -145,13 +151,15 @@ class TablaVisor(tk.Frame):
     def _desplazar_vertical(self, event):
         unidades = self._unidades_rueda(event)
         if unidades:
-            self.sheet.MT.set_yviews('scroll', unidades, 'units')
+            self._unidades_y_pendientes += unidades
+            self._programar_desplazamiento()
         return 'break'
 
     def _desplazar_horizontal(self, event):
         unidades = self._unidades_rueda(event)
         if unidades:
-            self.sheet.MT.set_xviews('scroll', unidades, 'units')
+            self._unidades_x_pendientes += unidades
+            self._programar_desplazamiento()
         return 'break'
 
     def _desplazar_touchpad(self, event):
@@ -163,19 +171,114 @@ class TablaVisor(tk.Frame):
         except (TypeError, ValueError, tk.TclError):
             return 'break'
 
-        # Tk entrega deltas de alta frecuencia en píxeles; la tabla desplaza
-        # por unidades. Acumularlos evita saltar una fila por cada microgesto.
-        self._acumulado_touchpad_x -= delta_x
-        self._acumulado_touchpad_y -= delta_y
-        pasos_x = int(self._acumulado_touchpad_x / 40)
-        pasos_y = int(self._acumulado_touchpad_y / 27)
-        if pasos_x:
-            self._acumulado_touchpad_x -= pasos_x * 40
-            self.sheet.MT.set_xviews('scroll', pasos_x, 'units')
-        if pasos_y:
-            self._acumulado_touchpad_y -= pasos_y * 27
-            self.sheet.MT.set_yviews('scroll', pasos_y, 'units')
+        # Tk entrega deltas en píxeles; se conservan hasta completar una celda.
+        self._delta_touchpad_x_pendiente -= delta_x
+        self._delta_touchpad_y_pendiente -= delta_y
+        self._programar_desplazamiento()
         return 'break'
+
+    def _programar_desplazamiento(self):
+        if self._desplazamiento_pendiente is None:
+            # Ejecutar en el siguiente ciclo de eventos evita la espera mínima
+            # del timer y el retraso de presentación que observamos con after_idle.
+            self._desplazamiento_pendiente = self.after(0, self._aplicar_desplazamiento)
+
+    def _aplicar_desplazamiento(self):
+        self._desplazamiento_pendiente = None
+        delta_x = self._delta_touchpad_x_pendiente
+        delta_y = self._delta_touchpad_y_pendiente
+        self._delta_touchpad_x_pendiente = 0.0
+        self._delta_touchpad_y_pendiente = 0.0
+
+        unidades_x, unidades_y = self._unidades_x_pendientes, self._unidades_y_pendientes
+        self._unidades_x_pendientes = self._unidades_y_pendientes = 0
+        mt = self.sheet.MT
+        delta_x, movio_x = self._mover_eje(mt, 0, delta_x, unidades_x)
+        delta_y, movio_y = self._mover_eje(mt, 1, delta_y, unidades_y)
+        self._delta_touchpad_x_pendiente = delta_x
+        self._delta_touchpad_y_pendiente = delta_y
+        if movio_x or movio_y:
+            mt.main_table_redraw_grid_and_text(
+                redraw_header=movio_x,
+                redraw_row_index=movio_y and mt.show_index,
+                set_scrollregion=False,
+            )
+            mt.fix_views()
+
+    @staticmethod
+    def _mover_eje(canvas, eje, delta_pixeles, pasos_rueda):
+        """Consume movimiento solo al completar una fila o columna."""
+        posiciones = getattr(canvas, 'col_positions' if eje == 0 else 'row_positions', ())
+        if len(posiciones) < 2:
+            return 0.0, False
+
+        try:
+            region = [float(v) for v in canvas.tk.splitlist(canvas.cget('scrollregion'))]
+            inicio, fin = (region[0], region[2]) if eje == 0 else (region[1], region[3])
+            viewport = float(canvas.winfo_width() if eje == 0 else canvas.winfo_height())
+            total = fin - inicio
+            if total <= 0:
+                return 0.0, False
+            actual = float(canvas.canvasx(0) if eje == 0 else canvas.canvasy(0))
+            celdas = [float(posicion) for posicion in posiciones]
+        except (IndexError, tk.TclError, TypeError, ValueError):
+            return 0.0, False
+
+        indice = min(range(len(celdas)), key=lambda i: abs(celdas[i] - actual))
+        maximo = max(inicio, fin - viewport)
+        indice_maximo = max((i for i, posicion in enumerate(celdas)
+                             if posicion <= maximo + 0.5), default=0)
+        indice = min(indice, indice_maximo)
+        inicial = celdas[indice]
+
+        indice_solicitado = indice + pasos_rueda
+        indice = max(0, min(indice_maximo, indice_solicitado))
+
+        pendiente = float(delta_pixeles)
+        while pendiente:
+            if pendiente > 0:
+                if indice >= indice_maximo:
+                    pendiente = 0.0
+                    break
+                distancia = celdas[indice + 1] - celdas[indice]
+                if pendiente < distancia:
+                    break
+                pendiente -= distancia
+                indice += 1
+            else:
+                if indice <= 0:
+                    pendiente = 0.0
+                    break
+                distancia = celdas[indice] - celdas[indice - 1]
+                if -pendiente < distancia:
+                    break
+                pendiente += distancia
+                indice -= 1
+
+        destino = celdas[indice]
+        movio = abs(destino - inicial) > 0.5
+        if movio:
+            fraccion = (destino - inicio) / total
+            if eje == 0:
+                canvas.xview('moveto', fraccion)
+            else:
+                canvas.yview('moveto', fraccion)
+            if eje == 0 and canvas.show_header:
+                canvas.CH.xview('moveto', fraccion)
+            elif eje == 1 and canvas.show_index:
+                canvas.RI.yview('moveto', fraccion)
+        return pendiente, movio
+
+    def destroy(self):
+        for atributo in ("_pendiente", "_desplazamiento_pendiente"):
+            pendiente = getattr(self, atributo, None)
+            if pendiente is not None:
+                try:
+                    self.after_cancel(pendiente)
+                except (tk.TclError, ValueError):
+                    pass
+                setattr(self, atributo, None)
+        super().destroy()
 
     def _programar(self):
         if self._pendiente is None:
@@ -183,7 +286,9 @@ class TablaVisor(tk.Frame):
 
     def _renderizar(self):
         self._pendiente = None
-        paginas = max(1, (len(self._orden) + self.TAM_PAGINA - 1) // self.TAM_PAGINA)
+        cajas = self.sheet.get_all_selection_boxes_with_types() if self._total_remoto is not None else ()
+        total = len(self._orden) if self._total_remoto is None else self._total_remoto
+        paginas = max(1, (total + self.TAM_PAGINA - 1) // self.TAM_PAGINA)
         self._pagina = min(self._pagina, paginas - 1)
         ids = self.items_pagina()
         self.sheet.set_sheet_data([list(self._filas[i]['values']) for i in ids])
@@ -195,10 +300,15 @@ class TablaVisor(tk.Frame):
         inicio = self._pagina * self.TAM_PAGINA + 1 if ids else 0
         self._aplicar_lectura(ids)
         self.sheet.set_options(copy_label="Copiar", select_all_label="Seleccionar todo")
+        if self._total_remoto is not None:
+            self.sheet.boxes = [((r1, c1, min(r2, len(ids)), min(c2, len(self._visibles))), tipo)
+                                for (r1, c1, r2, c2), tipo in cajas
+                                if r1 < len(ids) and c1 < len(self._visibles)]
         self.sheet.refresh()
-        self._estado.configure(text=f'{inicio}–{inicio + len(ids) - 1 if ids else 0} de {len(self._orden):,} · Página {self._pagina + 1} de {paginas}')
-        self._anterior.configure(state='normal' if self._pagina else 'disabled')
-        self._siguiente.configure(state='normal' if self._pagina + 1 < paginas else 'disabled')
+        self._estado.configure(text=f'{inicio}–{inicio + len(ids) - 1 if ids else 0} de {total:,} · Página {self._pagina + 1} de {paginas}')
+        navegacion = self._pagina if self._pagina_solicitada is None else self._pagina_solicitada
+        self._anterior.configure(state='normal' if navegacion else 'disabled')
+        self._siguiente.configure(state='normal' if navegacion + 1 < paginas else 'disabled')
         if self._paginacion_automatica and paginas == 1:
             self._barra_paginacion.grid_remove()
         else:
@@ -216,15 +326,57 @@ class TablaVisor(tk.Frame):
                         self.sheet.highlight_cells(fila, indice, fg=th.ROJO, redraw=False)
 
     def items_pagina(self):
+        if self._total_remoto is not None:
+            return self._orden
         inicio = self._pagina * self.TAM_PAGINA
         return self._orden[inicio:inicio + self.TAM_PAGINA]
 
+    def paginar_desde(self, cargar_pagina):
+        self._cargar_pagina = cargar_pagina
+        self._total_remoto = 0
+
+    def presentar_pagina(self, filas, pagina, total):
+        anteriores = list(self._orden)
+        cajas = self.sheet.get_all_selection_boxes_with_types()
+        seleccion = set(self.selection())
+        self.delete(*self.get_children())
+        for iid, valores, tags in filas:
+            self.insert('', 'end', iid=iid, values=valores, tags=tags)
+        self._pagina, self._total_remoto = pagina, total
+        self._pagina_solicitada = None
+        if self._pendiente is not None:
+            self.after_cancel(self._pendiente)
+        self._renderizar()
+        self.sheet.deselect('all')
+        if anteriores == self._orden:
+            self.sheet.boxes = cajas
+        else:
+            for iid in seleccion.intersection(self._orden):
+                self.sheet.add_row_selection(self._orden.index(iid))
+
     def cambiar_pagina(self, delta):
-        limite = max(0, (len(self._orden) - 1) // self.TAM_PAGINA)
-        self._pagina = max(0, min(limite, self._pagina + delta))
+        total = len(self._orden) if self._total_remoto is None else self._total_remoto
+        limite = max(0, (total - 1) // self.TAM_PAGINA)
+        origen = self._pagina if self._pagina_solicitada is None else self._pagina_solicitada
+        pagina = max(0, min(limite, origen + delta))
+        if self._cargar_pagina is not None:
+            if pagina != origen:
+                self.esperar_pagina(pagina)
+                self.sheet.deselect('all')
+                self.sheet.set_yview(0)
+                self._cargar_pagina(pagina)
+            return
+        self._pagina = pagina
         self.sheet.deselect('all')
         self.sheet.set_yview(0)
         self._programar()
+
+    def esperar_pagina(self, pagina):
+        self._pagina_solicitada = pagina
+        indice = self._pagina if pagina is None else pagina
+        total = self._total_remoto if self._total_remoto is not None else len(self._orden)
+        self._anterior.configure(state='normal' if indice else 'disabled')
+        self._siguiente.configure(state='normal' if (indice + 1) * self.TAM_PAGINA < total else 'disabled')
 
     def __getitem__(self, key):
         if key == 'columns':
@@ -251,13 +403,13 @@ class TablaVisor(tk.Frame):
     config = configure
 
     def heading(self, column, **kw):
-        if kw:
+        if any(self._cabeceras[column].get(clave) != valor for clave, valor in kw.items()):
             self._cabeceras[column].update(kw)
             self._programar()
         return self._cabeceras[column]
 
     def column(self, column, option=None, **kw):
-        if 'width' in kw:
+        if 'width' in kw and self._anchos[column] != kw['width']:
             self._anchos[column] = kw['width']
             self._programar()
         opciones = {'width': self._anchos[column]}
@@ -322,7 +474,7 @@ class TablaVisor(tk.Frame):
         self.sheet.deselect('all')
 
     def see(self, item):
-        pagina = self._orden.index(item) // self.TAM_PAGINA
+        pagina = self._pagina if self._total_remoto is not None else self._orden.index(item) // self.TAM_PAGINA
         if pagina != self._pagina or self._pendiente is not None:
             self._pagina = pagina
             if self._pendiente is not None:

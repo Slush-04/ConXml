@@ -17,6 +17,14 @@ referencia el programa Mi Admin XML.
 
 ## 2. Lógica de negocio relevante
 
+- El criterio de búsqueda **Fecha** usa `Pago:FechaPago` en las cinco vistas,
+  los totales y la exportación Excel. Las fechas de emisión y timbrado se
+  muestran sin alterarlas. Las facturas PPD se incluyen por sus pagos
+  relacionados dentro del rango, aunque su emisión sea anterior.
+- En Bóveda, **Periodo por → Fecha de pago (REP)** permite cargar REP emitidos
+  en otros meses. Si un XML contiene pagos de varios periodos, solo los pagos
+  del periodo elegido participan en las filas y los totales.
+
 - **Estatus de Pago de una factura PPD** (columna `estado_cobranza`):
   - Sin documentos relacionados → `No pagada`.
   - `imp_saldo_insoluto` de la parcialidad más alta ≤ 0.01 → `Totalmente pagada`.

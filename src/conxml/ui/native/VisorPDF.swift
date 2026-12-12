@@ -1,12 +1,13 @@
 import AppKit
 import PDFKit
 
-final class Visor: NSObject, NSApplicationDelegate {
+final class Visor: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let url: URL
     let documento: PDFDocument
     let pdf = PDFView()
     var ventana: NSWindow!
     let indice = NSTextField(labelWithString: "")
+    var ajusteAutomatico = true
 
     init(url: URL, documento: PDFDocument) {
         self.url = url
@@ -25,12 +26,13 @@ final class Visor: NSObject, NSApplicationDelegate {
         ventana.title = "ConXml — Vista previa PDF"
         ventana.minSize = NSSize(width: 700, height: 480)
         ventana.isReleasedWhenClosed = false
+        ventana.delegate = self
         let contenido = ventana.contentView!
         let espacio = NSView()
         espacio.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let barra = NSStackView(views: [boton("Anterior", #selector(anterior)), indice,
             boton("Siguiente", #selector(siguiente)), boton("−", #selector(reducir)),
-            boton("+", #selector(ampliar)), boton("Ajustar", #selector(ajustar)), espacio,
+            boton("+", #selector(ampliar)), boton("Ajustar página", #selector(ajustar)), espacio,
             boton("Guardar PDF…", #selector(guardar))])
         barra.orientation = .horizontal
         barra.spacing = 8
@@ -47,27 +49,41 @@ final class Visor: NSObject, NSApplicationDelegate {
             pdf.trailingAnchor.constraint(equalTo: contenido.trailingAnchor),
             pdf.bottomAnchor.constraint(equalTo: contenido.bottomAnchor)])
         pdf.document = documento
-        pdf.displayMode = .singlePageContinuous
+        pdf.displayMode = .singlePage
         pdf.displayDirection = .vertical
         pdf.autoScales = true
-        pdf.minScaleFactor = 0.25
+        pdf.minScaleFactor = 0.05
         pdf.maxScaleFactor = 8
         NotificationCenter.default.addObserver(self, selector: #selector(actualizar), name: .PDFViewPageChanged, object: pdf)
         actualizar()
         ventana.center()
         ventana.makeKeyAndOrderFront(nil)
+        contenido.layoutSubtreeIfNeeded()
+        ajustar()
+        // PDFKit termina de resolver su área visible después de mostrar la ventana.
+        DispatchQueue.main.async { self.ajustar() }
         NSApp.activate(ignoringOtherApps: true)
     }
 
     @objc func actualizar() {
         let pagina = pdf.currentPage.map { documento.index(for: $0) + 1 } ?? 1
         indice.stringValue = "Página \(pagina) de \(documento.pageCount)"
+        if ajusteAutomatico && ventana != nil { ajustar() }
     }
     @objc func anterior() { pdf.goToPreviousPage(nil) }
     @objc func siguiente() { pdf.goToNextPage(nil) }
-    @objc func ampliar() { pdf.autoScales = false; pdf.zoomIn(nil) }
-    @objc func reducir() { pdf.autoScales = false; pdf.zoomOut(nil) }
-    @objc func ajustar() { pdf.autoScales = true }
+    @objc func ampliar() { ajusteAutomatico = false; pdf.autoScales = false; pdf.zoomIn(nil) }
+    @objc func reducir() { ajusteAutomatico = false; pdf.autoScales = false; pdf.zoomOut(nil) }
+    @objc func ajustar() {
+        ajusteAutomatico = true
+        pdf.autoScales = true
+        ventana.contentView?.layoutSubtreeIfNeeded()
+        let escala = pdf.scaleFactorForSizeToFit
+        if escala > 0 { pdf.scaleFactor = escala }
+    }
+    func windowDidResize(_ notification: Notification) {
+        if ajusteAutomatico { ajustar() }
+    }
     @objc func guardar() {
         let panel = NSSavePanel()
         panel.title = "Guardar PDF"

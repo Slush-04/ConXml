@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from concurrent.futures import CancelledError, ThreadPoolExecutor
+import queue
+import threading
 
 import tkinter as tk
 import tkinter.font as tkfont
@@ -17,31 +20,16 @@ from tkinter import filedialog, messagebox, ttk
 import customtkinter as ctk
 
 from conxml.catalog.db import Catalogo
+from conxml.catalog.visor import ConsultaVisor, ConsultaCancelada, LectorVisor
 from conxml.catalog.importer import importar_carpetas
-from conxml.cfdi import parse_comprobante, parse_nomina
-from conxml.cfdi.catalogos import (
-    FORMA_PAGO,
-    REGIMEN_FISCAL,
-    TIPO_COMPROBANTE,
-    USO_CFDI,
-    describir,
-)
+
 from conxml.config import Config
 from conxml import estado_local
 from conxml.archivos import abrir_local
 from conxml.export.pdf import generar_pdf, exportar_lote, nombre_pdf
 from conxml.ui.visor_pdf import abrir_vista_previa
 from conxml.ui.tabla_visor import TablaVisor
-from conxml.export.listado import (
-    COMPLEMENTOS_IGNORADOS,
-    _base_por_factor,
-    _importes,
-    _retencion_por_impuesto,
-    _retencion_por_tasa,
-    _suma_importes,
-    _traslado_por_tasa,
-    exportar_listado,
-)
+from conxml.export.listado import exportar_listado
 from conxml.export.nomina import exportar_nomina
 from conxml.export.pagos import exportar_pagos
 from conxml.sat.estatus import ConfigLote, consultar_lote
@@ -287,12 +275,7 @@ _COLUMNAS_DOCTOS = [
     ("ruta", "Archivo XML Factura", 200),
 ]
 
-def _numero(valor: str | None) -> float | None:
-    return float(valor) if valor not in (None, "") else None
 
-
-def _breve(fecha: str | None) -> str:
-    return fecha[:16] if fecha else ""
 
 
 def aplicar_estilo_tabla(tabla: ttk.Treeview) -> None:
@@ -314,15 +297,31 @@ def auto_ajustar_columnas(tabla: ttk.Treeview, min_ancho: int = 70, max_ancho: i
     except Exception:
         return
 
+    cache = getattr(tabla, '_mediciones_texto', None)
+    if cache is None:
+        cache = tabla._mediciones_texto = {}
+    escala = float(tabla.tk.call('tk', 'scaling'))
+    firma = (tuple(sorted(font.actual().items())), escala)
+    firma_bold = (tuple(sorted(font_bold.actual().items())), escala)
+
+    def medir(fuente, texto, estilo):
+        clave = (estilo, texto)
+        if clave not in cache:
+            if len(cache) >= 4096:
+                del cache[next(iter(cache))]
+            cache[clave] = fuente.measure(texto)
+        return cache[clave]
+
     items = tabla.get_children()
     display = tabla["displaycolumns"]
     if display and "#all" not in display:
         columnas = list(display)
     else:
         columnas = list(tabla["columns"])
+    anchos = {}
     for col in columnas:
         header_text = tabla.heading(col)["text"]
-        w_max = font_bold.measure(str(header_text)) + 24
+        w_max = medir(font_bold, str(header_text), firma_bold) + 24
         medidos = set()
         for item in items:
             if w_max >= max_ancho:
@@ -333,11 +332,16 @@ def auto_ajustar_columnas(tabla: ttk.Treeview, min_ancho: int = 70, max_ancho: i
                 if texto in medidos:
                     continue
                 medidos.add(texto)
-                w = max(font.measure(linea) for linea in texto.split("\n")) + 24
+                w = max(medir(font, linea, firma) for linea in texto.split("\n")) + 24
                 if w > w_max:
                     w_max = w
         ancho_final = max(min_ancho, min(w_max, max_ancho))
-        tabla.column(col, width=ancho_final, anchor="center", stretch=False)
+        anchos[col] = ancho_final
+    if isinstance(tabla, TablaVisor):
+        tabla.ajustar_anchos(anchos)
+    else:
+        for col, ancho in anchos.items():
+            tabla.column(col, width=ancho, anchor="center", stretch=False)
 
 
 # ── Componentes de Resumen de Totales ─────────────────────────────────────────
@@ -348,6 +352,7 @@ class PanelResumenTotales(PanelCard):
     def __init__(self, parent: ctk.CTkFrame, al_colapsar=None) -> None:
         super().__init__(parent)
         self._filas: list[dict] = []
+        self._resumenes_preparados: dict[str, dict[str, tuple[int, float, str]]] = {}
         self._colapsado = False
         self._al_colapsar = al_colapsar
         self._cambio_interno = False
@@ -359,7 +364,7 @@ class PanelResumenTotales(PanelCard):
         header.pack(fill="x", pady=(0, 8))
 
         ctk.CTkLabel(
-            header, text="RESUMEN DE TOTALES", text_color=th.TEXTO_SECUNDARIO,
+            header, text="Resumen de totales", text_color=th.TEXTO_SECUNDARIO,
             font=(th.FUENTE, th.TAM_NOTA, "bold"),
         ).pack(side="left")
 
@@ -412,20 +417,20 @@ class PanelResumenTotales(PanelCard):
             self._tarjetas.append(card_item)
 
             pad = ctk.CTkFrame(card_item, fg_color="transparent")
-            pad.pack(fill="both", expand=True, padx=8, pady=6)
+            pad.pack(fill="both", expand=True, padx=8, pady=5)
 
             lbl_t = ctk.CTkLabel(
-                pad, text=f"{titulo} (0)", text_color=color,
+                pad, text=f"{titulo} (0)", height=18, text_color=th.TEXTO_SECUNDARIO,
                 font=(th.FUENTE, th.TAM_NOTA, "bold" if clave == "total" else "normal"), anchor="w",
             )
             lbl_t.pack(anchor="w")
             self._labels_cnt[clave] = lbl_t
 
             lbl_m = ctk.CTkLabel(
-                pad, text="$0.00", text_color=color,
+                pad, text="$0.00", height=22, text_color=color,
                 font=(th.FUENTE, th.TAM_BODY, "bold"), anchor="e",
             )
-            lbl_m.pack(anchor="e", pady=(2, 0))
+            lbl_m.pack(anchor="w", pady=(2, 0))
             self._labels_monto[clave] = lbl_m
 
     @property
@@ -480,15 +485,24 @@ class PanelResumenTotales(PanelCard):
 
     def actualizar(self, filas: list) -> None:
         self._filas = [dict(f) if not isinstance(f, dict) else f for f in filas]
-        self._al_cambiar_filtro(self.seg_modo.get())
+        modos = ("Totales", "Vigentes", "Cancelados")
+        self._resumenes_preparados = {modo: self.preparar(self._filas, modo) for modo in modos}
+        self.presentar(self._resumenes_preparados.get(self.seg_modo.get(), self._resumenes_preparados["Totales"]))
 
     def _al_cambiar_filtro(self, modo: str) -> None:
+        datos = self._resumenes_preparados.get(modo)
+        if datos is None:
+            datos = self.preparar(self._filas, modo)
+        self.presentar(datos)
+
+    def preparar(self, filas: list, modo: str) -> dict[str, tuple[int, float, str]]:
+        """Calcula los totales en datos simples, sin consultar widgets."""
         if modo == "Vigentes":
-            filas_f = [f for f in self._filas if f.get("estatus") == "Vigente"]
+            filas_f = [f for f in filas if f.get("estatus") == "Vigente"]
         elif modo == "Cancelados":
-            filas_f = [f for f in self._filas if f.get("estatus") == "Cancelado"]
+            filas_f = [f for f in filas if f.get("estatus") == "Cancelado"]
         else:
-            filas_f = self._filas
+            filas_f = filas
 
         c_ing, m_ing = 0, 0.0
         c_egr, m_egr = 0, 0.0
@@ -526,6 +540,9 @@ class PanelResumenTotales(PanelCard):
             "total": (c_tot, m_tot, "Total XML"),
         }
 
+        return datos
+
+    def presentar(self, datos: dict[str, tuple[int, float, str]]) -> None:
         for clave, (cnt, monto, tit) in datos.items():
             self._labels_cnt[clave].configure(text=f"{tit} ({cnt})")
             self._labels_monto[clave].configure(text=f"${monto:,.2f}")
@@ -546,7 +563,7 @@ class PanelResumenPagos(PanelCard):
         header.pack(fill="x", pady=(0, 8))
 
         ctk.CTkLabel(
-            header, text="RESUMEN DE CONCILIACIÓN DE PAGOS", text_color=th.TEXTO_SECUNDARIO,
+            header, text="Resumen de conciliación de pagos", text_color=th.TEXTO_SECUNDARIO,
             font=(th.FUENTE, th.TAM_NOTA, "bold"),
         ).pack(side="left")
 
@@ -584,20 +601,20 @@ class PanelResumenPagos(PanelCard):
             self._tarjetas.append(card_item)
 
             pad = ctk.CTkFrame(card_item, fg_color="transparent")
-            pad.pack(fill="both", expand=True, padx=8, pady=6)
+            pad.pack(fill="both", expand=True, padx=8, pady=5)
 
             lbl_t = ctk.CTkLabel(
-                pad, text=f"{titulo} (0)", text_color=color,
+                pad, text=f"{titulo} (0)", height=18, text_color=th.TEXTO_SECUNDARIO,
                 font=(th.FUENTE, th.TAM_NOTA, "bold"), anchor="w",
             )
             lbl_t.pack(anchor="w")
             self._labels_cnt[clave] = lbl_t
 
             lbl_m = ctk.CTkLabel(
-                pad, text="$0.00", text_color=color,
+                pad, text="$0.00", height=22, text_color=color,
                 font=(th.FUENTE, th.TAM_BODY, "bold"), anchor="e",
             )
-            lbl_m.pack(anchor="e", pady=(2, 0))
+            lbl_m.pack(anchor="w", pady=(2, 0))
             self._labels_monto[clave] = lbl_m
 
     @property
@@ -650,12 +667,14 @@ class PanelResumenPagos(PanelCard):
         except Exception:
             pass
 
-    def actualizar(self, catalogo: Catalogo, cliente: str | None) -> None:
-        comprobantes = list(catalogo.consulta(cliente=cliente))
-        pagos = list(catalogo.consultar_pagos(cliente=cliente))
-        doctos = []
-        for p in pagos:
-            doctos.extend(catalogo.consultar_doctos(p["id"]))
+    def preparar(self, catalogo: Catalogo, cliente: str | None, *, seleccion_boveda: bool = False,
+                 desde_pago: str | None = None, hasta_pago: str | None = None) -> dict[str, tuple[int, float, str]]:
+        """Consulta y calcula el resumen sin tocar widgets de Tk."""
+        rango = {k: v for k, v in dict(desde_pago=desde_pago, hasta_pago=hasta_pago).items() if v is not None}
+        comprobantes = list(catalogo.consulta(cliente=cliente, seleccion_boveda=seleccion_boveda, **rango))
+        pagos = list(catalogo.consultar_pagos(cliente=cliente, seleccion_boveda=seleccion_boveda, **rango))
+        doctos_por_pago = catalogo.consultar_doctos_agrupados(cliente=cliente, seleccion_boveda=seleccion_boveda, **rango)
+        doctos = [doc for p in pagos for doc in doctos_por_pago.get(p["id"], ())]
 
         ppd = [c for c in comprobantes if c["metodo_pago"] == "PPD" and c["tipo_comprobante"] in ("I", "E")]
         ppd_cnt = len(ppd)
@@ -709,9 +728,15 @@ class PanelResumenPagos(PanelCard):
             "parc_pagadas": (parc_pagadas_cnt, parc_pagadas_m, "Parcialmente pagadas"),
         }
 
+        return datos
+
+    def presentar(self, datos: dict[str, tuple[int, float, str]]) -> None:
         for clave, (cnt, monto, tit) in datos.items():
             self._labels_cnt[clave].configure(text=f"{tit} ({cnt})")
             self._labels_monto[clave].configure(text=f"${monto:,.2f}")
+
+    def actualizar(self, catalogo: Catalogo, cliente: str | None) -> None:
+        self.presentar(self.preparar(catalogo, cliente))
 
 
 # ── Pantalla Principal de Administración ─────────────────────────────────────
@@ -727,6 +752,17 @@ class PantallaAdministracion(ctk.CTkFrame):
         self._cliente_cargado: str | None = None
         self._carpeta_cargada: Path | None = None
         self._vista = "conciliacion"
+        self._tabla_cola: queue.Queue = queue.Queue()
+        self._tabla_version = 0
+        self._tabla_poll_after = None
+        self._tabla_trabajos = 0
+        self._lote_presentacion: dict | None = None
+        self._tabla_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"conxml-{modo}")
+        self._tabla_futuro = None
+        self._tabla_cancelado = threading.Event()
+        self._pagina_actual = None
+        self._pagina_version = None
+        self._cache_consultas = {}
         self._gestores: dict[str, GestorColumnas] = {}
         self._orden_columna: str | None = None
         self._orden_desc = False
@@ -746,18 +782,18 @@ class PantallaAdministracion(ctk.CTkFrame):
         if modo == MODO_CFDI40:
             titulo = "Comprobantes XML 4.0"
             subtitulo = (
-                "Ingresos, egresos y traslados. Consulta, valida ante el SAT y exporta tus comprobantes."
+                "Ingresos, egresos y traslados de la selección cargada desde la Bóveda. Consulta, valida y exporta tus comprobantes."
             )
         elif modo == MODO_PAGOS:
             titulo = "Conciliación de pagos"
             subtitulo = (
                 "Consulta los complementos de pago (REP) seleccionados desde la Bóveda, "
-                "valida el estatus y exporta la conciliación."
+                "filtra por Fecha de pago, valida el estatus y exporta la conciliación."
             )
         else:
             titulo = "Recibos de Nómina"
             subtitulo = (
-                "Previsualiza y exporta los comprobantes de nómina leídos en el catálogo, "
+                "Previsualiza y exporta los recibos de la selección cargada desde la Bóveda, "
                 "con detalle de percepciones, deducciones y periodos."
             )
         self._encabezado = Encabezado(contenedor, titulo, subtitulo)
@@ -775,16 +811,18 @@ class PantallaAdministracion(ctk.CTkFrame):
 
         # Búsqueda y herramientas en una barra que refluye según el ancho.
         # Los filtros se aplican automáticamente al escribir.
-        barra_tabla = ctk.CTkFrame(
-            contenedor, fg_color=th.FONDO_ENTRADA, corner_radius=th.RADIO_TARJETA
-        )
+        barra_tabla = PanelCard(contenedor)
         barra_tabla.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(12, 0))
         self._barra_tabla = barra_tabla
         barra_tabla.columnconfigure(0, weight=1)
         marco_acciones = BarraAdaptable(barra_tabla)
-        marco_acciones.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 6))
+        marco_acciones.grid(row=1, column=0, sticky="ew", padx=12, pady=(6, 8))
         self._marco_acciones = marco_acciones
-        selector_busqueda = ctk.CTkFrame(marco_acciones, fg_color="transparent")
+        busqueda = ctk.CTkFrame(barra_tabla, fg_color="transparent")
+        busqueda.grid(row=0, column=0, sticky="ew", padx=12, pady=(8, 0))
+        busqueda.columnconfigure(1, weight=1)
+        selector_busqueda = ctk.CTkFrame(busqueda, fg_color="transparent")
+        selector_busqueda.grid(row=0, column=0, sticky="w")
         self._filtros = {}
         self._filtro_after = None
         self._criterio_busqueda = tk.StringVar(value="UUID")
@@ -795,13 +833,12 @@ class PantallaAdministracion(ctk.CTkFrame):
         self._combo_busqueda = ctk.CTkComboBox(
             selector_busqueda, variable=self._criterio_busqueda,
             values=["UUID", "RFC", "Serie", "Folio", "Fecha", "Monto"],
-            command=self._cambiar_criterio_busqueda, width=170, height=30,
+            command=self._cambiar_criterio_busqueda, width=115, height=30,
         )
         self._combo_busqueda.grid(row=0, column=1, sticky="w")
-        marco_acciones.agregar(selector_busqueda)
-        campos = ctk.CTkFrame(barra_tabla, fg_color="transparent")
+        campos = ctk.CTkFrame(busqueda, fg_color="transparent")
         self._campos_busqueda = campos
-        campos.grid(row=1, column=0, columnspan=3, sticky="ew", padx=12, pady=(0, 8))
+        campos.grid(row=0, column=1, sticky="ew", padx=(8, 0))
         campos.columnconfigure(0, weight=1)
 
         definicion_filtros = (
@@ -843,10 +880,11 @@ class PantallaAdministracion(ctk.CTkFrame):
         self._cambiar_criterio_busqueda("UUID", programar=False)
 
         self._lbl_resultados = ctk.CTkLabel(
-            marco_acciones, text="0 registros", text_color=th.TEXTO_SECUNDARIO,
+            busqueda, text="0 registros", text_color=th.TEXTO_SECUNDARIO,
             font=(th.FUENTE, th.TAM_NOTA),
         )
 
+        self._lbl_resultados.grid(row=0, column=2, sticky="e", padx=(8, 0))
         self._seg_vista = None
         self._combo_vista = None
         self._barra_vistas = None
@@ -903,6 +941,7 @@ class PantallaAdministracion(ctk.CTkFrame):
 
         cols_ini = self._columnas_actuales()
         self._tabla = TablaVisor(marco_tabla, columns=[c[0] for c in cols_ini])
+        self._tabla.paginar_desde(lambda pagina: self._cargar_tabla(pagina, solo_pagina=True))
         self._configurar_columnas(cols_ini)
         self._gestor().aplicar()
         self._tabla.grid(row=0, column=0, sticky="nsew")
@@ -914,8 +953,14 @@ class PantallaAdministracion(ctk.CTkFrame):
         self._scroll_y = self._tabla.sheet.yscroll
         self._scroll_x = self._tabla.sheet.xscroll
 
-        # Herramientas junto al selector de búsqueda, antes de la tabla.
-        self._btn_validar = BotonPrimario(marco_acciones, "Validar estatus", self._validar)
+        # Acciones de validación, exportación y presentación de la tabla.
+        self._btn_boveda = BotonSecundario(
+            marco_acciones, "Elegir XML en Bóveda", lambda: self.app.navegar("boveda"),
+            image=icono("boveda", th.TEXTO, 16),
+        )
+        marco_acciones.agregar(self._btn_boveda)
+        self._btn_validar = BotonPrimario(marco_acciones, "Validar estatus", self._validar,
+                                         image=icono("validar", "#FFFFFF", 16))
         marco_acciones.agregar(self._btn_validar)
 
         self._force = tk.BooleanVar(value=False)
@@ -936,24 +981,29 @@ class PantallaAdministracion(ctk.CTkFrame):
             marco_acciones, "Exportar Excel", self._exportar,
             image=icono("excel", th.TEXTO),
         )
+        self._btn_exportar.configure(text="Excel", width=78)
         marco_acciones.agregar(self._btn_exportar)
 
-        self._btn_columnas = BotonIcono(marco_acciones, "Columnas visibles", self._abrir_columnas,
-                                               image=icono("columnas", th.TEXTO))
-        marco_acciones.agregar(self._btn_columnas)
-
-        self._btn_ampliar = BotonIcono(
-            marco_acciones, "Ampliar tabla", self._alternar_tabla_ampliada,
-            image=icono("ampliar", th.TEXTO),
-        )
-        marco_acciones.agregar(self._btn_ampliar)
         self.botones = [self._btn_validar, self._btn_exportar]
 
         for texto, comando in [('PDF selección (ZIP)', self._pdf_seleccion), ('PDF vista (ZIP)', self._pdf_vista)]:
             boton = BotonSecundario(marco_acciones, texto, comando)
             marco_acciones.agregar(boton)
             self.botones.append(boton)
-        marco_acciones.agregar(self._lbl_resultados)
+
+        self._btn_columnas = BotonIcono(
+            marco_acciones, "Columnas visibles", self._abrir_columnas,
+            image=icono("columnas", th.TEXTO),
+        )
+        self._btn_columnas.configure(text="Columnas", width=92)
+        marco_acciones.agregar(self._btn_columnas)
+
+        self._btn_ampliar = BotonIcono(
+            marco_acciones, "Ampliar tabla", self._alternar_tabla_ampliada,
+            image=icono("ampliar", th.TEXTO),
+        )
+        self._btn_ampliar.configure(text="Ampliar", width=86)
+        marco_acciones.agregar(self._btn_ampliar)
 
         # Resumen de operaciones
         self._resumen = ResumenOperacion(contenedor)
@@ -1140,7 +1190,7 @@ class PantallaAdministracion(ctk.CTkFrame):
             for widget in (self._encabezado, self._totales_panel):
                 widget.grid_remove()
             self._contenedor.pack_configure(padx=8, pady=8)
-            self._btn_ampliar.configure(image=icono("restaurar", th.TEXTO))
+            self._btn_ampliar.configure(text="Restaurar", image=icono("restaurar", th.TEXTO))
             self._btn_ampliar.descripcion = "Restaurar tabla"
             self._tabla.focus_set()
         else:
@@ -1151,11 +1201,15 @@ class PantallaAdministracion(ctk.CTkFrame):
             self._restaurar_sidebar = False
             compacto = self._ancho_compacto or self._alto_compacto
             self._contenedor.pack_configure(padx=8 if compacto else 16, pady=8 if compacto else 16)
-            self._btn_ampliar.configure(image=icono("ampliar", th.TEXTO))
+            self._btn_ampliar.configure(text="Ampliar", image=icono("ampliar", th.TEXTO))
             self._btn_ampliar.descripcion = "Ampliar tabla"
         self._aplicar_detalles(self.app.detalles_visibles)
 
     def al_ocultar(self) -> None:
+        self._cancelar_busqueda()
+        if self._filtro_after is not None:
+            self.after_cancel(self._filtro_after)
+            self._filtro_after = None
         if self._tabla_ampliada:
             self._alternar_tabla_ampliada()
 
@@ -1272,6 +1326,9 @@ class PantallaAdministracion(ctk.CTkFrame):
             pass
 
     def _configurar_columnas(self, cols_def: list[tuple[str, str, int]]) -> None:
+        if self._orden_columna not in {c[0] for c in cols_def}:
+            self._orden_columna = None
+            self._orden_desc = False
         self._tabla.configure(displaycolumns="#all")
         self._tabla.configure(columns=[c[0] for c in cols_def])
         for clave, texto, ancho in cols_def:
@@ -1282,6 +1339,9 @@ class PantallaAdministracion(ctk.CTkFrame):
             self._tabla.column(clave, width=ancho, anchor="center", stretch=False)
 
     def _programar_carga_filtrada(self) -> None:
+        # Cancelar al pulsar la tecla, sin esperar los 220 ms del debounce.
+        self._cancelar_busqueda()
+        self._lbl_resultados.configure(text="Actualizando…")
         if self._filtro_after is not None:
             try:
                 self.after_cancel(self._filtro_after)
@@ -1289,79 +1349,16 @@ class PantallaAdministracion(ctk.CTkFrame):
                 pass
         self._filtro_after = self.after(220, self._cargar_tabla)
 
-    def _fila_pasa_filtros(self, valores) -> bool:
-        columnas = list(self._tabla["columns"])
-        por_clave = {
-            clave: "" if valor is None else str(valor)
-            for clave, valor in zip(columnas, valores)
+    def _capturar_filtros(self) -> dict:
+        return {
+            "criterio": self._criterio_busqueda.get(),
+            "campos": {clave: entrada.get().strip() for clave, entrada in self._filtros.items()},
+            "desde": self._fecha.get().strip(),
+            "hasta": self._fecha_hasta.get().strip(),
+            "monto": self._monto.get().strip(),
         }
-        criterio = self._criterio_busqueda.get()
-        if criterio in {"UUID", "RFC", "Serie", "Folio"}:
-            clave = criterio.lower()
-            entrada = self._filtros[clave]
-            filtro = entrada.get().strip().casefold()
-            if clave not in por_clave:
-                # RFC es un filtro SQL sobre emisor/receptor y no una columna
-                # visible única; UUID/serie/folio sí suelen estar presentes.
-                return True
-            if filtro and filtro not in por_clave.get(clave, "").casefold():
-                return False
 
-        if criterio == "Fecha":
-            fecha_inicio = SelectorFecha._parsear(self._fecha.get())
-            fecha_fin = SelectorFecha._parsear(self._fecha_hasta.get())
-            if self._fecha.get().strip() and fecha_inicio is None:
-                return False
-            if self._fecha_hasta.get().strip() and fecha_fin is None:
-                return False
-            if fecha_inicio and fecha_fin and fecha_inicio > fecha_fin:
-                return False
-            if fecha_inicio or fecha_fin:
-                fechas = [
-                    SelectorFecha._parsear(por_clave.get(clave, "")[:10])
-                    for clave in ("fecha", "fecha_rep", "fecha_emision", "fecha_pago", "fecha_timbrado")
-                    if por_clave.get(clave, "")
-                ]
-                fecha = next((valor for valor in fechas if valor), None)
-                if fecha is None:
-                    return False
-                if fecha_inicio and fecha < fecha_inicio:
-                    return False
-                if fecha_fin and fecha > fecha_fin:
-                    return False
 
-        if criterio == "Monto":
-            monto_filtro = self._numero_filtro(self._monto.get())
-            if self._monto.get().strip() and monto_filtro is None:
-                return False
-            if monto_filtro is None:
-                return True
-            montos = (
-                "total", "total_factura", "monto", "monto_pagos", "pagado",
-                "saldo_pendiente", "saldo_insoluto",
-            )
-            monto = next(
-                (self._numero_filtro(por_clave.get(clave, "")) for clave in montos if por_clave.get(clave, "") != ""),
-                None,
-            )
-            if monto is None or monto != monto_filtro:
-                return False
-        return True
-
-    @staticmethod
-    def _numero_filtro(valor: str) -> float | None:
-        texto = str(valor or "").strip().replace(",", "").replace("$", "")
-        if not texto:
-            return None
-        try:
-            return float(texto)
-        except ValueError:
-            return None
-
-    def _insertar_fila(self, _parent="", _index="end", *, values=(), tags=()) -> None:
-        """Inserta una fila solo si coincide con búsqueda/filtros activos."""
-        if self._fila_pasa_filtros(values):
-            self._tabla.insert(_parent, _index, values=values, tags=tags)
 
     def _ordenar_columna(self, clave: str) -> None:
         if self._orden_columna == clave:
@@ -1370,30 +1367,13 @@ class PantallaAdministracion(ctk.CTkFrame):
             self._orden_columna = clave
             self._orden_desc = False
         self._actualizar_titulo_orden()
-        self._ordenar_filas()
+        self._cargar_tabla()
 
     def _actualizar_titulo_orden(self) -> None:
         for clave, texto, _ancho in self._columnas_actuales():
             indicador = " ▼" if self._orden_columna == clave and self._orden_desc else " ▲" if self._orden_columna == clave else ""
             self._tabla.heading(clave, text=f"{texto}{indicador}")
 
-    def _ordenar_filas(self) -> None:
-        if not self._orden_columna or self._orden_columna not in self._tabla["columns"]:
-            if self._orden_columna not in self._tabla["columns"]:
-                self._orden_columna = None
-            return
-        items = list(self._tabla.get_children())
-        indice = list(self._tabla["columns"]).index(self._orden_columna)
-
-        def clave_orden(item):
-            valor = self._tabla.item(item, "values")[indice]
-            texto = "" if valor is None else str(valor).strip()
-            try:
-                return (1, float(texto.replace(",", "").replace("$", "")))
-            except ValueError:
-                return (0 if texto else -1, texto.casefold())
-
-        self._tabla.ordenar(sorted(items, key=clave_orden, reverse=self._orden_desc))
 
     # ── Ciclo de vida ─────────────────────────────────────────────────────────
 
@@ -1402,13 +1382,10 @@ class PantallaAdministracion(ctk.CTkFrame):
         self._cargar_tabla()
 
     def _filtro_kwargs(self) -> dict[str, str]:
-        clave = {"UUID": "uuid", "RFC": "rfc", "Serie": "serie", "Folio": "folio"}.get(
-            self._criterio_busqueda.get()
-        )
-        if clave is None:
-            return {}
-        valor = self._filtros[clave].get().strip()
-        return {clave: valor} if valor else {}
+        filtros = self._capturar_filtros()
+        clave = {"UUID": "uuid", "RFC": "rfc", "Serie": "serie", "Folio": "folio"}.get(filtros['criterio'])
+        valor = filtros['campos'].get(clave, '')
+        return {clave: valor} if clave and valor else {}
 
     def _hay_busqueda_activa(self) -> bool:
         criterio = self._criterio_busqueda.get()
@@ -1423,7 +1400,23 @@ class PantallaAdministracion(ctk.CTkFrame):
         kwargs.update(self._filtro_kwargs())
         if "tipo" not in kwargs and "tipos" not in kwargs:
             kwargs["tipos"] = TIPOS_POR_MODO[self.modo]
-        return catalogo.consulta(cliente=self._cliente_cargado, **kwargs)
+        cliente = self._cliente_cargado
+        return catalogo.consulta(cliente=cliente, seleccion_boveda=True, **kwargs, **self._rango_pago())
+
+    def _rango_pago(self, filtros: dict | None = None) -> dict[str, str]:
+        if self.modo != MODO_PAGOS:
+            return {}
+        if filtros is None:
+            filtros = self._capturar_filtros()
+        if filtros["criterio"] != "Fecha":
+            return {}
+        desde = SelectorFecha._parsear(filtros["desde"])
+        hasta = SelectorFecha._parsear(filtros["hasta"])
+        if ((filtros["desde"] and desde is None) or (filtros["hasta"] and hasta is None)
+                or (desde and hasta and desde > hasta)):
+            return {"desde_pago": "9999-12-31", "hasta_pago": "0001-01-01"}
+        return {k: v.isoformat() for k, v in (("desde_pago", desde), ("hasta_pago", hasta)) if v is not None}
+
 
     def _aplicar_filtros(self) -> None:
         self._cargar_tabla()
@@ -1568,10 +1561,11 @@ class PantallaAdministracion(ctk.CTkFrame):
         if not ruta:
             return
         cliente = self.app.cliente_actual or self._cliente_cargado
+        filtros = self._capturar_filtros()
         self._resumen.mostrar("Generando Excel…")
         self._mostrar_detalles_operacion()
         self.app.ejecutar(
-            lambda: self._run_exportar(Path(ruta), cliente),
+            lambda: self._run_exportar(Path(ruta), cliente, filtros=filtros),
             lambda ruta_ok: self._presentar_exportar(ruta_ok),
             f"Generando reportes ({self.modo})",
         )
@@ -1582,13 +1576,13 @@ class PantallaAdministracion(ctk.CTkFrame):
         nombre = nombres.get(self.modo, "reporte")
         return str(Config().base / "salidas" / f"{nombre}_{hoy}.xlsx")
 
-    def _run_exportar(self, destino: Path, cliente):
+    def _run_exportar(self, destino: Path, cliente, *, filtros: dict | None = None):
         with Catalogo(self.app.db_path) as catalogo:
             if self.modo == MODO_CFDI40:
-                return exportar_listado(catalogo, destino, cliente=cliente, tipos=TIPOS_POR_MODO[self.modo])
+                return exportar_listado(catalogo, destino, cliente=cliente, tipos=TIPOS_POR_MODO[self.modo], seleccion_boveda=True)
             if self.modo == MODO_PAGOS:
-                return exportar_pagos(catalogo, destino, cliente=cliente)
-            return exportar_nomina(catalogo, destino, cliente=cliente)
+                return exportar_pagos(catalogo, destino, cliente=cliente, seleccion_boveda=True, **self._rango_pago(filtros))
+            return exportar_nomina(catalogo, destino, cliente=cliente, seleccion_boveda=True)
 
     def _presentar_exportar(self, ruta) -> None:
         self.app.registro(f"Excel generado: {ruta}")
@@ -1627,36 +1621,41 @@ class PantallaAdministracion(ctk.CTkFrame):
         menu.add_command(label='PDF de selección (ZIP)', command=self._pdf_seleccion)
         menu.tk_popup(event.x_root, event.y_root)
 
+    def _consulta_operable(self):
+        pagina = self._pagina_actual
+        if (pagina is None or self._pagina_version != self._tabla_version or pagina.consulta != self._consulta_visor()
+                or pagina.consulta.cliente != self.app.cliente_actual):
+            return None
+        return pagina.consulta
+
     def _uuids_visibles(self, seleccion=False):
+        consulta = self._consulta_operable()
+        if consulta is None:
+            return set()
         items = self._tabla.selection() if seleccion else ()
-        items = items or self._tabla.get_children()
-        columnas = list(self._tabla["columns"])
-        uuids = set()
-        for item in items:
-            fila = dict(zip(columnas, self._tabla.item(item, "values")))
-            valor = fila.get("uuid") or fila.get("uuid_rep") or fila.get("uuid_doc")
-            if valor:
-                uuids.add(valor)
-        return uuids
+        if items:
+            columnas = list(self._tabla['columns'])
+            filas = [dict(zip(columnas, self._tabla.item(item, 'values'))) for item in items]
+            return {f.get('uuid') or f.get('uuid_rep') or f.get('uuid_doc') for f in filas} - {None, ''}
+        with Catalogo(self.app.db_path, solo_lectura=True) as cat:
+            return LectorVisor(cat, consulta).uuids()
 
     def _documentos_pdf(self, todos=False, individual=False):
-        items = self._tabla.get_children() if todos else self._tabla.selection()
-        if not items:
+        consulta = self._consulta_operable()
+        items = self._tabla.selection()
+        if consulta is None or (not todos and not items) or (todos and not self._pagina_actual.total):
             messagebox.showinfo('PDF', 'Selecciona un comprobante en la tabla.' if not todos else 'La vista no tiene comprobantes.', parent=self)
             return []
         if individual and len(items) != 1:
             messagebox.showinfo('PDF', 'Selecciona una sola fila para abrir o guardar un PDF.', parent=self)
             return []
-        columnas = list(self._tabla['columns'])
-        uuids = []
-        for item in items:
-            fila = dict(zip(columnas, self._tabla.item(item, 'values')))
-            uuid = fila.get('uuid') or fila.get('uuid_rep') or fila.get('uuid_doc')
-            if uuid and uuid not in uuids:
-                uuids.append(uuid)
-        with Catalogo(self.app.db_path) as cat:
-            documentos = {f['uuid']: dict(f) for f in cat.consulta(cliente=self._cliente_cargado)}
-        encontrados = [documentos[u] for u in uuids if u in documentos]
+        uuids = None
+        if not todos:
+            columnas = list(self._tabla['columns'])
+            filas = [dict(zip(columnas, self._tabla.item(item, 'values'))) for item in items]
+            uuids = {f.get('uuid') or f.get('uuid_rep') or f.get('uuid_doc') for f in filas} - {None, ''}
+        with Catalogo(self.app.db_path, solo_lectura=True) as cat:
+            encontrados = LectorVisor(cat, consulta).documentos(uuids)
         if not encontrados:
             messagebox.showinfo('PDF', 'El XML de esta fila no está en el catálogo del cliente.', parent=self)
         return encontrados
@@ -1718,379 +1717,116 @@ class PantallaAdministracion(ctk.CTkFrame):
 
     # ── Tabla ─────────────────────────────────────────────────────────────────
 
-    def _cargar_tabla(self) -> None:
-        self._tabla.delete(*self._tabla.get_children())
-        with Catalogo(self.app.db_path) as catalogo:
-            if self.modo == MODO_PAGOS:
-                self._totales_panel.actualizar(catalogo, self._cliente_cargado)
-                {
-                    "conciliacion": self._filas_pagos,
-                    "facturas_ppd": self._filas_facturas_ppd,
-                    "facturas_p": self._filas_facturas_p,
-                    "pagos": self._filas_pagos_lista,
-                    "doctos": self._filas_doctos,
-                }[self._vista](catalogo)
-            else:
-                filas_db = [dict(f) for f in self._consulta(catalogo)]
-                self._totales_panel.actualizar(filas_db)
-                if self.modo == MODO_CFDI40:
-                    self._filas_cfdi(catalogo)
-                else:
-                    self._filas_nomina(catalogo)
+    def _consulta_visor(self):
+        return ConsultaVisor.capturar(
+            self._cliente_cargado, self.modo, self._vista, self._capturar_filtros(),
+            self._orden_columna, self._orden_desc,
+        )
 
-        auto_ajustar_columnas(self._tabla)
-        self._actualizar_titulo_orden()
-        self._ordenar_filas()
-        try:
-            total = len(self._tabla.get_children())
-            activos = int(self._hay_busqueda_activa())
-            self._lbl_resultados.configure(
-                text=f"{total:,} registros" + (f" · {activos} filtros" if activos else "")
-            )
-        except Exception:
-            pass
+    def _cancelar_busqueda(self):
+        self._tabla_version += 1
+        self._tabla_cancelado.set()
+        if self._tabla_futuro is not None:
+            self._tabla_futuro.cancel()
 
-    def _filas_facturas_ppd(self, catalogo: Catalogo) -> None:
-        doctos_por_uuid: dict[str, list] = {}
-        for pago in catalogo.consultar_pagos(cliente=self._cliente_cargado):
-            for doc in catalogo.consultar_doctos(pago["id"]):
-                doctos_por_uuid.setdefault(doc["uuid_doc"], []).append(doc)
-
-        for i, f in enumerate(self._consulta(catalogo, tipos=("I", "E"))):
-            if f["metodo_pago"] != "PPD" or f["tipo_comprobante"] not in ("I", "E"):
-                continue
-            base = "impar" if i % 2 == 1 else "par"
-            total = _numero(f["total"]) or 0.0
-            docs = doctos_por_uuid.get(f["uuid"], [])
-            pagado = sum(_numero(d["imp_pagado"]) or 0.0 for d in docs)
-            if not docs:
-                estado = "No pagada"
-            else:
-                ult_doc = max(docs, key=lambda x: x["num_parcialidad"] or 0)
-                insoluto = _numero(ult_doc["imp_saldo_insoluto"]) or 0.0
-                estado = "Totalmente pagada" if insoluto <= 0.01 else "Parcialmente pagada"
-            self._insertar_fila(
-                "", "end",
-                values=(
-                    f["cliente"],
-                    f["estatus"] or "Sin validar",
-                    f["es_cancelable"] or "",
-                    f["estatus_cancelacion"] or "",
-                    f["uuid"],
-                    f["serie"] or "",
-                    f["folio"] or "",
-                    _breve(f["fecha"]),
-                    _breve(f["fecha_timbrado"]),
-                    f["emisor_rfc"] or "",
-                    f["emisor_nombre"] or "",
-                    f["receptor_rfc"] or "",
-                    f["receptor_nombre"] or "",
-                    f["moneda"] or "",
-                    total,
-                    pagado,
-                    total - pagado,
-                    estado,
-                    f["ruta"],
-                ),
-                tags=(base,),
-            )
-
-    def _filas_facturas_p(self, catalogo: Catalogo) -> None:
-        resumen_rep: dict[str, tuple[int, float]] = {}
-        for pago in catalogo.consultar_pagos(cliente=self._cliente_cargado):
-            n, m = resumen_rep.get(pago["comprobante_uuid"], (0, 0.0))
-            resumen_rep[pago["comprobante_uuid"]] = (n + 1, m + (_numero(pago["monto"]) or 0.0))
-
-        for i, f in enumerate(self._consulta(catalogo)):
-            if f["tipo_comprobante"] != "P":
-                continue
-            base = "impar" if i % 2 == 1 else "par"
-            n_pagos, monto = resumen_rep.get(f["uuid"], (0, 0.0))
-            self._insertar_fila(
-                "", "end",
-                values=(
-                    f["cliente"],
-                    f["estatus"] or "Sin validar",
-                    f["es_cancelable"] or "",
-                    f["estatus_cancelacion"] or "",
-                    f["uuid"],
-                    f["serie"] or "",
-                    f["folio"] or "",
-                    _breve(f["fecha"]),
-                    _breve(f["fecha_timbrado"]),
-                    f["emisor_rfc"] or "",
-                    f["emisor_nombre"] or "",
-                    f["receptor_rfc"] or "",
-                    f["receptor_nombre"] or "",
-                    f["moneda"] or "",
-                    _numero(f["total"]),
-                    n_pagos,
-                    monto,
-                    f["ruta"],
-                ),
-                tags=(base,),
-            )
-
-    def _filas_pagos_lista(self, catalogo: Catalogo) -> None:
-        comprobantes = {f["uuid"]: f for f in self._consulta(catalogo)}
-        for i, pago in enumerate(catalogo.consultar_pagos(cliente=self._cliente_cargado)):
-            rep = comprobantes.get(pago["comprobante_uuid"])
-            if rep is None:
-                continue
-            base = "impar" if i % 2 == 1 else "par"
-            self._insertar_fila(
-                "", "end",
-                values=(
-                    rep["cliente"] if rep else pago["cliente"],
-                    pago["comprobante_uuid"],
-                    rep["serie"] if rep else "",
-                    rep["folio"] if rep else "",
-                    rep["estatus"] if rep else "Sin validar",
-                    _breve(pago["fecha_pago"]),
-                    describir(FORMA_PAGO, pago["forma_pago"]),
-                    pago["moneda"] or "",
-                    _numero(pago["monto"]),
-                    pago["num_operacion"] or "",
-                    pago["cta_ordenante"] or "",
-                    pago["cta_beneficiario"] or "",
-                    pago["rfc_emisor_cta_ord"] or "",
-                    len(catalogo.consultar_doctos(pago["id"])),
-                ),
-                tags=(base,),
-            )
-
-    def _filas_doctos(self, catalogo: Catalogo) -> None:
-        comprobantes = {f["uuid"]: f for f in self._consulta(catalogo)}
-        todo = {f["uuid"]: f for f in catalogo.consulta(cliente=self._cliente_cargado, tipos=("I", "E"))}
-        contador_filas = 0
-        for pago in catalogo.consultar_pagos(cliente=self._cliente_cargado):
-            rep = comprobantes.get(pago["comprobante_uuid"])
-            if rep is None:
-                continue
-            for doc in catalogo.consultar_doctos(pago["id"]):
-                factura = todo.get(doc["uuid_doc"])
-                fecha = (factura["fecha"] or "") if factura else ""
-                base = "impar" if contador_filas % 2 == 1 else "par"
-                self._insertar_fila(
-                    "", "end",
-                    values=(
-                        pago["cliente"],
-                        (factura["estatus"] if factura else "") or "Sin validar",
-                        factura["no_certificado_emisor"] if factura else "",
-                        factura["no_certificado_sat"] if factura else "",
-                        _breve(fecha),
-                        _breve(factura["fecha_timbrado"]) if factura else "",
-                        fecha[:4],
-                        fecha[5:7],
-                        fecha[8:10],
-                        doc["serie"] or (factura["serie"] if factura else "") or "",
-                        doc["folio"] or (factura["folio"] if factura else "") or "",
-                        doc["uuid_doc"],
-                        factura["emisor_rfc"] if factura else "",
-                        factura["emisor_nombre"] if factura else "",
-                        describir(REGIMEN_FISCAL, factura["emisor_regimen_fiscal"]) if factura else "",
-                        _breve(pago["fecha_pago"]),
-                        describir(FORMA_PAGO, pago["forma_pago"]),
-                        _numero(pago["monto"]),
-                        doc["num_parcialidad"] or "",
-                        _numero(doc["imp_saldo_ant"]),
-                        _numero(doc["imp_pagado"]),
-                        _numero(doc["imp_saldo_insoluto"]),
-                        pago["comprobante_uuid"],
-                        rep["serie"] if rep else "",
-                        rep["folio"] if rep else "",
-                        factura["ruta"] if factura else "",
-                    ),
-                    tags=(base,),
-                )
-                contador_filas += 1
-
-    def _filas_cfdi(self, catalogo: Catalogo) -> None:
-        for i, fila in enumerate(self._consulta(catalogo)):
-            if fila["tipo_comprobante"] in ("P", "N"):
-                continue
-            base = "impar" if i % 2 == 1 else "par"
-            traslados = _importes(fila["traslados_json"])
-            retenciones = _importes(fila["retenciones_json"])
-            complementos = [
-                c for c in (fila["complementos"] or "").split(", ") if c and c not in COMPLEMENTOS_IGNORADOS
-            ]
-            self._insertar_fila(
-                "", "end",
-                values=(
-                    "",  # Verificado o Asoc
-                    fila["estatus"] or "Sin validar",
-                    fila["es_cancelable"] or "",
-                    fila["estatus_cancelacion"] or "",
-                    fila["relaciones"] or "",
-                    fila["uuid"],
-                    fila["serie"] or "",
-                    fila["folio"] or "",
-                    fila["version"] or "",
-                    describir(TIPO_COMPROBANTE, fila["tipo_comprobante"]),
-                    _breve(fila["fecha_timbrado"]),
-                    _breve(fila["fecha"]),
-                    fila["lugar_expedicion"] or "",
-                    fila["emisor_rfc"] or "",
-                    fila["emisor_nombre"] or "",
-                    describir(REGIMEN_FISCAL, fila["emisor_regimen_fiscal"]),
-                    fila["receptor_rfc"] or "",
-                    fila["receptor_nombre"] or "",
-                    describir(USO_CFDI, fila["uso_cfdi"]),
-                    describir(REGIMEN_FISCAL, fila["regimen_fiscal_receptor"]),
-                    fila["domicilio_fiscal_receptor"] or "",
-                    describir(FORMA_PAGO, fila["forma_pago"]),
-                    fila["metodo_pago"] or "",
-                    ", ".join(complementos) or "",
-                    fila["conceptos"] or "",
-                    "",  # Complementos conceptos
-                    _numero(fila["subtotal"]),
-                    _numero(fila["descuento"]),
-                    _suma_importes(traslados),
-                    _suma_importes(retenciones),
-                    _numero(fila["total"]),
-                    fila["moneda"] or "",
-                    _base_por_factor(traslados, "Exento"),
-                    _base_por_factor(traslados, "Tasa")
-                    if any(
-                        t.get("tasa_o_cuota") == "0"
-                        for t in traslados
-                        if t.get("impuesto") == "002" and t.get("tipo_factor") == "Tasa"
-                    )
-                    else "",
-                    _traslado_por_tasa(traslados, "0.08"),
-                    _traslado_por_tasa(traslados, "0.16"),
-                    _retencion_por_impuesto(retenciones, "001"),
-                    _retencion_por_impuesto(retenciones, "002"),
-                    _retencion_por_impuesto(retenciones, "003"),
-                    _retencion_por_tasa(retenciones, "001", "0.0125"),
-                    _retencion_por_tasa(retenciones, "002", "0.106667"),
-                    _retencion_por_tasa(retenciones, "002", "0.08"),
-                    _retencion_por_tasa(retenciones, "002", "0.06"),
-                    _retencion_por_tasa(retenciones, "002", "0.16"),
-                    fila["no_certificado_sat"] or "",
-                    fila["no_certificado_emisor"] or "",
-                    fila["ruta"],
-                ),
-                tags=(base,),
-            )
-
-    def _filas_pagos(self, catalogo: Catalogo) -> None:
-        comprobantes = {f["uuid"]: f for f in self._consulta(catalogo)}
-        todo = {f["uuid"]: f for f in catalogo.consulta(cliente=self._cliente_cargado, tipos=("I", "E"))}
-        contador_filas = 0
-        for pago in catalogo.consultar_pagos(cliente=self._cliente_cargado):
-            rep = comprobantes.get(pago["comprobante_uuid"])
-            if rep is None:
-                continue
-            for doc in catalogo.consultar_doctos(pago["id"]):
-                factura = todo.get(doc["uuid_doc"])
-                base = "impar" if contador_filas % 2 == 1 else "par"
-                est_rep = rep["estatus"] if rep else "Sin validar"
-                est_fact = factura["estatus"] if factura else "Sin validar"
-                self._insertar_fila(
-                    "", "end",
-                    values=(
-                        rep["cliente"] if rep else "",
-                        pago["comprobante_uuid"],
-                        rep["serie"] if rep else "",
-                        rep["folio"] if rep else "",
-                        _breve(rep["fecha"]) if rep else "",
-                        est_rep,
-                        _breve(pago["fecha_pago"]),
-                        describir(FORMA_PAGO, pago["forma_pago"]),
-                        pago["moneda"] or "",
-                        _numero(pago["monto"]),
-                        pago["num_operacion"] or "",
-                        pago["cta_ordenante"] or "",
-                        pago["cta_beneficiario"] or "",
-                        pago["rfc_emisor_cta_ord"] or "",
-                        doc["uuid_doc"] or "",
-                        doc["serie"] or "",
-                        doc["folio"] or "",
-                        doc["moneda"] or "",
-                        doc["num_parcialidad"] or "",
-                        _numero(doc["imp_saldo_ant"]),
-                        _numero(doc["imp_pagado"]),
-                        _numero(doc["imp_saldo_insoluto"]),
-                        est_fact,
-                        est_fact,
-                        rep["es_cancelable"] if rep else "",
-                        rep["estatus_cancelacion"] if rep else "",
-                        _breve(rep["fecha_timbrado"]) if rep else "",
-                        describir(TIPO_COMPROBANTE, rep["tipo_comprobante"]) if rep else "",
-                        rep["ruta"] if rep else "",
-                        factura["es_cancelable"] if factura else "",
-                        factura["estatus_cancelacion"] if factura else "",
-                        _breve(factura["fecha_timbrado"]) if factura else "",
-                        describir(TIPO_COMPROBANTE, factura["tipo_comprobante"]) if factura else "",
-                        _numero(factura["total"]) if factura else "",
-                        factura["ruta"] if factura else "",
-                    ),
-                    tags=(base,),
-                )
-                contador_filas += 1
-
-    def _filas_nomina(self, catalogo: Catalogo) -> None:
-        for i, fila in enumerate(self._consulta(catalogo, tipo="N")):
-            base = "impar" if i % 2 == 1 else "par"
-            path_xml = Path(fila["ruta"])
-            nom = None
-            if path_xml.is_file():
+    def destroy(self):
+        self._cancelar_busqueda()
+        for atributo in ('_tabla_poll_after', '_filtro_after'):
+            pendiente = getattr(self, atributo, None)
+            if pendiente is not None:
                 try:
-                    comp = parse_comprobante(path_xml)
-                    nom = parse_nomina(comp)
-                except Exception:
+                    self.after_cancel(pendiente)
+                except tk.TclError:
                     pass
+                setattr(self, atributo, None)
+        self._tabla_executor.shutdown(wait=False, cancel_futures=True)
+        self._tabla_futuro = None
+        super().destroy()
 
-            reg_patronal = nom.registro_patronal if nom else ""
-            curp = nom.curp if nom else ""
-            num_emp = nom.num_empleado if nom else ""
-            puesto = nom.puesto if nom else ""
-            tipo_nom = nom.tipo_nomina if nom else ""
-            f_pago = nom.fecha_pago.strftime("%Y-%m-%d") if (nom and nom.fecha_pago) else ""
-            f_ini = nom.fecha_inicial_pago.strftime("%Y-%m-%d") if (nom and nom.fecha_inicial_pago) else ""
-            f_fin = nom.fecha_final_pago.strftime("%Y-%m-%d") if (nom and nom.fecha_final_pago) else ""
-            dias_pag = float(nom.num_dias_pagados) if (nom and nom.num_dias_pagados) else ""
-            period = nom.periodicidad_pago if nom else ""
-            t_per = float(nom.total_percepciones) if (nom and nom.total_percepciones) else ""
-            t_ded = float(nom.total_deducciones) if (nom and nom.total_deducciones) else ""
-            t_otr = float(nom.total_otros_pagos) if (nom and nom.total_otros_pagos) else ""
+    def _cargar_tabla(self, pagina=None, *, solo_pagina=False) -> None:
+        if self._filtro_after is not None:
+            try:
+                self.after_cancel(self._filtro_after)
+            except tk.TclError:
+                pass
+            self._filtro_after = None
+        self._cancelar_busqueda()
+        token = self._tabla_version
+        consulta = self._consulta_visor()
+        if pagina is None:
+            pagina = self._pagina_actual.pagina if self._pagina_actual and self._pagina_actual.consulta == consulta else 0
+        self._tabla.esperar_pagina(pagina)
+        anterior = self._pagina_actual if solo_pagina else None
+        if anterior is not None and anterior.consulta != consulta:
+            anterior = None
+        cancelado = self._tabla_cancelado = threading.Event()
+        db_path = self.app.db_path
+        cola = self._tabla_cola
+        cache = self._cache_consultas
+        self._lbl_resultados.configure(text="Actualizando…")
+        self._tabla_trabajos += 1
+        self._iniciar_poll_tabla()
 
-            self._insertar_fila(
-                "", "end",
-                values=(
-                    fila["cliente"],
-                    fila["estatus"] or "Sin validar",
-                    fila["es_cancelable"] or "",
-                    fila["estatus_cancelacion"] or "",
-                    fila["uuid"],
-                    fila["serie"] or "",
-                    fila["folio"] or "",
-                    _breve(fila["fecha_timbrado"]),
-                    _breve(fila["fecha"]),
-                    fila["emisor_rfc"] or "",
-                    fila["emisor_nombre"] or "",
-                    reg_patronal,
-                    fila["receptor_rfc"] or "",
-                    fila["receptor_nombre"] or "",
-                    curp,
-                    num_emp,
-                    puesto,
-                    tipo_nom,
-                    f_pago,
-                    f_ini,
-                    f_fin,
-                    dias_pag,
-                    period,
-                    t_per,
-                    t_ded,
-                    t_otr,
-                    _numero(fila["subtotal"]),
-                    _numero(fila["descuento"]),
-                    _numero(fila["total"]),
-                    fila["moneda"] or "",
-                    fila["ruta"],
-                ),
-                tags=(base,),
-            )
+        def leer():
+            if cancelado.is_set():
+                raise ConsultaCancelada()
+            with Catalogo(db_path, solo_lectura=True, cancelado=cancelado) as catalogo:
+                catalogo.conn.execute('BEGIN')
+                return LectorVisor(catalogo, consulta, cancelado, cache=cache).pagina(pagina, anterior=anterior)
+
+        def terminar(futuro):
+            try:
+                resultado = futuro.result()
+                tipo = 'cancelado' if cancelado.is_set() else 'listo'
+            except (ConsultaCancelada, CancelledError):
+                tipo, resultado = 'cancelado', None
+            except Exception as exc:
+                tipo, resultado = ('cancelado' if cancelado.is_set() else 'error'), exc
+            # El callback solo conserva datos y una cola: nunca widgets/Tk.
+            cola.put((tipo, token, resultado))
+
+        self._tabla_futuro = self._tabla_executor.submit(leer)
+        self._tabla_futuro.add_done_callback(terminar)
+
+    def _iniciar_poll_tabla(self) -> None:
+        if self._tabla_poll_after is None:
+            try:
+                self._tabla_poll_after = self.after(40, self._procesar_cola_tabla)
+            except tk.TclError:
+                self._tabla_poll_after = None
+
+    def _procesar_cola_tabla(self) -> None:
+        self._tabla_poll_after = None
+        try:
+            for _ in range(32):
+                tipo, token, datos = self._tabla_cola.get_nowait()
+                self._tabla_trabajos = max(0, self._tabla_trabajos - 1)
+                if token != self._tabla_version or tipo == 'cancelado':
+                    continue
+                if tipo == 'error':
+                    self._tabla.esperar_pagina(None)
+                    self._lbl_resultados.configure(text="No se pudo actualizar la tabla")
+                    self.app.registro(f"ERROR: Tabla {self.modo}: {type(datos).__name__}: {datos}")
+                    continue
+                if datos.consulta.cliente != self.app.cliente_actual:
+                    continue
+                anterior = self._pagina_actual
+                if anterior and (anterior.consulta.cliente, anterior.consulta.clave) != (datos.consulta.cliente, datos.consulta.clave):
+                    self._tabla.selection_remove()
+                self._pagina_actual = datos
+                self._pagina_version = token
+                self._tabla.presentar_pagina(datos.filas, datos.pagina, datos.total)
+                if self.modo == MODO_PAGOS:
+                    self._totales_panel.presentar(datos.resumen)
+                else:
+                    self._totales_panel._filas = []
+                    self._totales_panel._resumenes_preparados = datos.resumen
+                    self._totales_panel.presentar(datos.resumen[self._totales_panel.seg_modo.get()])
+                auto_ajustar_columnas(self._tabla)
+                self._actualizar_titulo_orden()
+                activos = int(self._hay_busqueda_activa())
+                self._lbl_resultados.configure(text=f"{datos.total:,} registros" + (f" · {activos} filtros" if activos else ""))
+        except queue.Empty:
+            pass
+        if self._tabla_trabajos:
+            self._iniciar_poll_tabla()

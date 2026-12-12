@@ -68,6 +68,17 @@ def test_rechaza_rutas_fuera_del_respaldo(tmp_path):
     assert not (tmp_path / 'fuera.txt').exists()
 
 
+def test_rechaza_manifiesto_desmesurado_sin_tocar_datos(tmp_path):
+    base = tmp_path / 'datos'
+    preparar(base)
+    archivo = tmp_path / 'enorme.zip'
+    with zipfile.ZipFile(archivo, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr('manifest.json', ' ' * (4 * 1024 * 1024 + 1))
+    with pytest.raises(ValueError, match='manifiesto.*grande'):
+        restaurar_respaldo(archivo, base)
+    assert (base / 'catalogo.db').exists()
+
+
 def test_incluye_wal_y_registra_xml_faltante(tmp_path):
     base = tmp_path / 'datos'
     uuid = preparar(base)

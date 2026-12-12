@@ -284,24 +284,46 @@ def guardar_paquete_zip(contenido: bytes, destino: str | Path) -> list[Path]:
     destino.mkdir(parents=True, exist_ok=True)
     extraidos: list[Path] = []
     bytes_totales = 0
+    nombres: set[str] = set()
     try:
         with zipfile.ZipFile(io.BytesIO(contenido)) as archivo_zip:
+            entradas: list[tuple[zipfile.ZipInfo, Path]] = []
             for entrada in archivo_zip.infolist():
                 if entrada.is_dir() or Path(entrada.filename).suffix.lower() != ".xml":
                     continue
                 nombre = PurePosixPath(entrada.filename.replace("\\", "/")).name
                 if not nombre or nombre in {".", ".."}:
                     continue
+                if nombre.casefold() in nombres:
+                    raise ErrorDescargaSAT("El ZIP contiene nombres de XML duplicados.")
+                nombres.add(nombre.casefold())
+                if (entrada.external_attr >> 16) & 0o170000 == 0o120000:
+                    raise ErrorDescargaSAT("El ZIP contiene un enlace simbólico no permitido.")
                 bytes_totales += entrada.file_size
                 if entrada.file_size > 250 * 1024 * 1024 or bytes_totales > 2 * 1024 * 1024 * 1024:
                     raise ErrorDescargaSAT("El ZIP excede el tamaño permitido para extraer XML.")
                 salida = (destino / nombre).resolve()
                 if destino not in salida.parents:
-                    continue
-                with archivo_zip.open(entrada) as origen, salida.open("wb") as archivo_salida:
-                    archivo_salida.write(origen.read())
-                extraidos.append(salida)
+                    raise ErrorDescargaSAT("El ZIP contiene una ruta de XML no permitida.")
+                if (destino / nombre).is_symlink() or salida.exists():
+                    raise ErrorDescargaSAT("El ZIP intenta sobrescribir un XML existente.")
+                entradas.append((entrada, salida))
+            for entrada, salida in entradas:
+                with archivo_zip.open(entrada) as origen, salida.open("xb") as archivo_salida:
+                    extraidos.append(salida)
+                    copiados = 0
+                    for bloque in iter(lambda: origen.read(1024 * 1024), b""):
+                        copiados += len(bloque)
+                        if copiados > entrada.file_size or copiados > 250 * 1024 * 1024:
+                            raise ErrorDescargaSAT("El XML excede el tamaño declarado en el ZIP.")
+                        archivo_salida.write(bloque)
+    except ErrorDescargaSAT:
+        for salida in extraidos:
+            salida.unlink(missing_ok=True)
+        raise
     except (zipfile.BadZipFile, OSError) as exc:
+        for salida in extraidos:
+            salida.unlink(missing_ok=True)
         raise ErrorDescargaSAT("El paquete ZIP descargado está dañado o no se pudo extraer.") from exc
     return extraidos
 
