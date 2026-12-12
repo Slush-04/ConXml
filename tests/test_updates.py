@@ -54,6 +54,13 @@ def test_real_http_check_download_and_refuse_mac_install(feed, tmp_path):
     assert sentinel.read_text() == '{"cliente":"conservar"}'
 
 
+def test_release_notes_are_available_to_update_ui(feed):
+    updater, state = feed
+    state['body']['body'] = 'Búsqueda más rápida y corrección de respaldos.'
+    release = updater.check()
+    assert release.notes == state['body']['body']
+
+
 def test_generated_powershell_script_uses_utf8_bom(tmp_path):
     from conxml.updates import generar_script_actualizador
 
@@ -64,6 +71,7 @@ def test_generated_powershell_script_uses_utf8_bom(tmp_path):
         staging_dir=tmp_path / 'staging',
         backup_dir=tmp_path / 'backup',
         log_file=tmp_path / 'logs' / 'update.log',
+        release_notes="Mejoró la búsqueda del usuario y su configuración",
     )
 
     contenido = script.read_bytes()
@@ -78,6 +86,8 @@ def test_generated_powershell_script_uses_utf8_bom(tmp_path):
     assert 'ExpectedVersion' in texto
     assert 'ProgressBar' in texto
     assert 'Actualización completada' in texto
+    assert "Mejoró la búsqueda del usuario y su configuración" in texto
+    assert '$completionMessage += ' in texto
 
 
 @pytest.mark.parametrize('case', ['current', 'older', 'draft', 'prerelease', 'missing', 'no_digest', 'bad_digest', 'wrong_arch', 'uploading', 'bad_size'])
@@ -211,10 +221,12 @@ finally:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_windows_launch_rechecks_file_and_uses_interactive_setup(feed, monkeypatch):
+def test_windows_launch_rechecks_file_and_uses_interactive_setup(feed, monkeypatch, update_signer):
     updater, _ = feed
     release = updater.check()
     path = updater.download(release)
+    release = update_signer(release)
+    updater.trusted_keys = update_signer.trusted
     updater.demo = ''
     monkeypatch.setattr('sys.platform', 'win32')
     monkeypatch.setattr('sys.frozen', True, raising=False)
@@ -232,6 +244,8 @@ def test_windows_launch_rechecks_file_and_uses_interactive_setup(feed, monkeypat
     assert '/DIR=' in script and '/LOG=' in script
     assert 'helper.ready' in script
     assert 'Remove-Item -LiteralPath $installer' not in script
+    assert release.sha256 in script
+    assert 'Get-FileHash -LiteralPath $installer' in script
     path.write_bytes(b'alterado')
     with pytest.raises(UpdateError, match='cambió'):
         updater.launch(release, path)
@@ -296,7 +310,7 @@ def test_zip_release_preferred_over_installer(feed):
     assert release.kind == 'zip'
 
 
-def test_zip_download_staging_and_helper_script(tmp_path, monkeypatch):
+def test_zip_download_staging_and_helper_script(tmp_path, monkeypatch, update_signer):
     import io
     import zipfile
     from conxml.updates import Release
@@ -321,6 +335,7 @@ def test_zip_download_staging_and_helper_script(tmp_path, monkeypatch):
 
     release = Release('0.3.0', 'https://github.com/Slush-04/ConXml/releases/download/v0.3.0/ConXml-0.3.0-windows-x64.zip',
                       zip_sha, len(zip_bytes), zip_file.name, kind='zip')
+    release = update_signer(release)
 
     updater = Updater(cache_dir, current='0.2.0')
     script = updater.apply_update(release, zip_file, target_dir=target_dir, parent_pid=999999)
@@ -335,9 +350,11 @@ def test_zip_download_staging_and_helper_script(tmp_path, monkeypatch):
     staging_exe = cache_dir / 'staging' / '0.3.0' / 'conxml.exe'
     assert staging_exe.is_file()
     assert staging_exe.read_bytes() == b'nuevo conxml v2'
+    assert hashlib.sha256(b'nuevo conxml v2').hexdigest() in contenido_script
+    assert hashlib.sha256(b'nuevo cli v2').hexdigest() in contenido_script
 
 
-def test_apply_update_corrupt_or_missing_exe_aborts(tmp_path):
+def test_apply_update_corrupt_or_missing_exe_aborts(tmp_path, update_signer):
     import io
     import zipfile
     from conxml.updates import Release
@@ -354,6 +371,7 @@ def test_apply_update_corrupt_or_missing_exe_aborts(tmp_path):
 
     release = Release('0.3.0', 'http://example.com', hashlib.sha256(zip_bytes).hexdigest(),
                       len(zip_bytes), zip_file.name, kind='zip')
+    release = update_signer(release)
 
     updater = Updater(cache_dir, current='0.2.0')
     with pytest.raises(UpdateError, match='archivo no permitido'):
@@ -387,11 +405,11 @@ def test_data_preservation_during_direct_update(tmp_path, monkeypatch):
     [('conxml.exe', b'gui')],
     [('conxml.exe', b'gui'), ('conxml-cli.exe', b'cli'), ('conxml.exe', b'duplicate')],
 ])
-def test_incomplete_or_duplicate_package_rejected_before_helper(tmp_path, contents):
+def test_incomplete_or_duplicate_package_rejected_before_helper(tmp_path, contents, update_signer):
     import warnings
     import zipfile
     from conxml.updates import Release
-    archive = tmp_path / 'update.zip'
+    archive = tmp_path / 'ConXml-0.3.0-windows-x64.zip'
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', UserWarning)
         with zipfile.ZipFile(archive, 'w') as zipped:
@@ -399,6 +417,7 @@ def test_incomplete_or_duplicate_package_rejected_before_helper(tmp_path, conten
                 zipped.writestr(name, payload)
     payload = archive.read_bytes()
     release = Release('0.3.0', '', hashlib.sha256(payload).hexdigest(), len(payload), archive.name)
+    release = update_signer(release)
     with pytest.raises(UpdateError, match='contener|duplicado'):
         Updater(tmp_path).apply_update(release, archive)
     assert not (tmp_path / 'actualizar.ps1').exists()

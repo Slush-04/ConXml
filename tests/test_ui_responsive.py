@@ -2,7 +2,8 @@
 
 Sin SAT real ni red: solo DB temporal y tablas locales. Cada prueba con
 display crea su ventana y la destruye al finalizar; sin display se salta
-con mensaje explícito.
+con mensaje explícito. Para medir geometría se procesan también los eventos
+de la ventana nativa: Tk 9/macOS puede atascarse si solo se vacían eventos idle.
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import tkinter as tk
 import types
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -38,9 +40,9 @@ def _crear_app(tmp_path, monkeypatch):
     try:
         from conxml.ui.app import ConXmlApp
 
-        raiz.update_idletasks()
+        raiz.update()
         app = ConXmlApp(raiz)
-        raiz.update_idletasks()
+        raiz.update()
         return raiz, app
     except Exception:
         try:
@@ -50,9 +52,17 @@ def _crear_app(tmp_path, monkeypatch):
         raise
 
 
+def _esperar(raiz, condicion):
+    limite = time.monotonic() + 5
+    while not condicion() and time.monotonic() < limite:
+        raiz.update()
+        time.sleep(.01)
+    assert condicion()
+
+
 def _destruir(raiz):
     try:
-        raiz.update_idletasks()
+        raiz.update()
     except Exception:
         pass
     try:
@@ -74,7 +84,8 @@ def test_tamano_inicial_no_excede_pantalla():
 def test_umbrales_compacto():
     assert resp.debe_usar_sidebar_compacto(900) is True
     assert resp.debe_usar_sidebar_compacto(1024) is True
-    assert resp.debe_usar_sidebar_compacto(1366) is False
+    assert resp.debe_usar_sidebar_compacto(1366) is True
+    assert resp.debe_usar_sidebar_compacto(1400) is False
     assert resp.debe_usar_modo_baja_altura(650) is True
     assert resp.debe_usar_modo_baja_altura(768) is True
     assert resp.debe_usar_modo_baja_altura(900) is False
@@ -90,7 +101,7 @@ def test_geometria_inicial_no_excede_pantalla(tmp_path, monkeypatch):
     except tk.TclError:
         pytest.skip("sin display disponible")
     try:
-        raiz.update_idletasks()
+        raiz.update()
         sw, sh = raiz.winfo_screenwidth(), raiz.winfo_screenheight()
         geo = resp.geometria_inicial(raiz)
         tam = geo.split("+")[0]
@@ -160,7 +171,7 @@ def test_sidebar_compacto_y_recuperacion(tmp_path, monkeypatch):
     raiz, app = _crear_app(tmp_path, monkeypatch)
     try:
         app.aplicar_responsive(900, 800)
-        raiz.update_idletasks()
+        raiz.update()
         assert app.sidebar_compacto is True
         assert app.ancho_sidebar == resp.ANCHO_SIDEBAR_COMPACTO
         assert app._btn_sidebar.winfo_x() + app._btn_sidebar.winfo_width() <= app._cabecera_lateral.winfo_width()
@@ -171,8 +182,14 @@ def test_sidebar_compacto_y_recuperacion(tmp_path, monkeypatch):
             texto = app._botones[clave].cget("text")
             assert len(texto.strip()) >= 3
 
+        # Resolución de la laptop reportada: conserva el sidebar estrecho.
+        app.aplicar_responsive(1366, 768)
+        raiz.update()
+        assert app.sidebar_compacto is True
+        assert app.ancho_sidebar == resp.ANCHO_SIDEBAR_COMPACTO
+
         app.aplicar_responsive(1400, 900)
-        raiz.update_idletasks()
+        raiz.update()
         assert app.sidebar_compacto is False
         assert app.ancho_sidebar == resp.ANCHO_SIDEBAR
         assert "XML 4.0" in app._botones["admin40"].cget("text")
@@ -187,7 +204,7 @@ def test_sidebar_se_puede_ocultar_y_recuperar(tmp_path, monkeypatch):
     try:
         app.navegar("admin40")
         raiz.geometry("1200x800")
-        raiz.update_idletasks()
+        raiz.update()
         assert app._btn_sidebar.winfo_viewable() == 1
         assert app._btn_sidebar.master is app._cabecera_lateral
         ancho_con_sidebar = app._contenido.winfo_width()
@@ -195,7 +212,7 @@ def test_sidebar_se_puede_ocultar_y_recuperar(tmp_path, monkeypatch):
         assert app._panel_lateral.winfo_manager() == "grid"
 
         app.alternar_sidebar()
-        raiz.update_idletasks()
+        raiz.update()
         assert app.sidebar_visible is False
         assert app._panel_lateral.winfo_manager() == ""
         assert app._btn_sidebar.winfo_viewable() == 1
@@ -203,7 +220,7 @@ def test_sidebar_se_puede_ocultar_y_recuperar(tmp_path, monkeypatch):
         assert app._contenido.winfo_width() > ancho_con_sidebar
 
         app.alternar_sidebar()
-        raiz.update_idletasks()
+        raiz.update()
         assert app.sidebar_visible is True
         assert app._panel_lateral.winfo_manager() == "grid"
     finally:
@@ -229,18 +246,18 @@ def test_selector_clientes_es_ventana_separada_y_abre_contexto(tmp_path, monkeyp
     try:
         seleccion = []
         selector = _mostrar_selector_clientes(raiz, seleccion.append, ruta_db)
-        raiz.update_idletasks()
+        raiz.update()
         assert selector.winfo_exists()
         assert selector.winfo_viewable() == 1
         assert selector.title() == "ConXml — Seleccionar cliente"
         pantalla = selector.winfo_children()[0]
         pantalla._tabla.selection_set("CLI-01")
         pantalla._entrar()
-        raiz.update_idletasks()
+        raiz.update()
         assert seleccion == ["CLI-01"]
 
         app = ConXmlApp(raiz, cliente_actual="CLI-01")
-        raiz.update_idletasks()
+        raiz.update()
         assert app._pantalla_actual is app._pantallas["resumen"]
     finally:
         _destruir(raiz)
@@ -263,13 +280,13 @@ def test_busqueda_clientes_y_contexto_activo_en_sidebar(tmp_path, monkeypatch):
         pytest.skip("sin display disponible")
     try:
         app = ConXmlApp(raiz, cliente_actual="CLI-01")
-        raiz.update_idletasks()
+        raiz.update()
         assert "Despacho Norte" in app._lbl_cliente.cget("text")
 
         pantalla = app._pantallas["clientes"]
         pantalla.al_mostrar()
         pantalla._busqueda.set("BBB")
-        raiz.update_idletasks()
+        raiz.update()
         filas = pantalla._tabla.get_children()
         assert filas == ("CLI-02",)
         assert pantalla._lbl_conteo.cget("text") == "1 de 2 clientes"
@@ -302,11 +319,12 @@ def test_boveda_busca_carpeta_externa_y_filtra_origen(tmp_path, monkeypatch):
         app = ConXmlApp(raiz, cliente_actual="CLI-01")
         app.navegar("boveda")
         pantalla = app._pantallas["boveda"]
+        _esperar(raiz, lambda: not pantalla._trabajos_carga and pantalla._lote_lista is None)
         pantalla._origen.set(str(externa))
         pantalla._origen_externo = True
         pantalla._actualizar_estado_filtros()
         pantalla._actualizar_lista()
-        raiz.update_idletasks()
+        _esperar(raiz, lambda: not pantalla._trabajos_carga and pantalla._lote_lista is None)
         assert len(pantalla._archivos_actuales) == 1
         assert pantalla._tabla.item(pantalla._tabla.get_children()[0], "values")[0] == "Carpeta"
         # La UI actual conserva editables los filtros de Bóveda; una carpeta
@@ -315,10 +333,12 @@ def test_boveda_busca_carpeta_externa_y_filtra_origen(tmp_path, monkeypatch):
         pantalla._anio.set("1900")
         pantalla._mes.set("12")
         pantalla._actualizar_lista()
+        _esperar(raiz, lambda: not pantalla._trabajos_carga and pantalla._lote_lista is None)
         assert len(pantalla._archivos_actuales) == 1
 
         pantalla._direccion.set("Emitidos")
         pantalla._cambiar_origen()
+        _esperar(raiz, lambda: not pantalla._trabajos_carga and pantalla._lote_lista is None)
         assert pantalla._combo_anio.cget("state") == "normal"
         assert pantalla._anio.get() == "1900"
         assert pantalla._mes.get() == "12"
@@ -330,7 +350,7 @@ def test_columnas_compartido_con_acciones_y_sin_anadir(tmp_path, monkeypatch):
     raiz, app = _crear_app(tmp_path, monkeypatch)
     try:
         app.navegar("admin40")
-        raiz.update_idletasks()
+        raiz.update()
         pantalla = app._pantallas["admin40"]
         assert pantalla._barra_tabla.winfo_manager() == "grid"
         assert set(pantalla._filtros) == {"uuid", "rfc", "serie", "folio"}
@@ -347,19 +367,19 @@ def test_baja_altura_oculta_detalles_y_colapsa_totales(tmp_path, monkeypatch):
     raiz, app = _crear_app(tmp_path, monkeypatch)
     try:
         app.navegar("admin40")
-        raiz.update_idletasks()
+        raiz.update()
         pantalla = app._pantallas["admin40"]
         # Estado amplio: detalles de operación visibles y totales expandidos.
         app.aplicar_responsive(1400, 950)
         app.mostrar_detalles(True, forzar=True)
         pantalla.fijar_totales_colapsados(False)
-        raiz.update_idletasks()
+        raiz.update()
         assert app.detalles_visibles is True
         assert pantalla.totales_colapsados is False
 
         # Poca altura: se ocultan detalles y se colapsan los totales.
         app.aplicar_responsive(1200, 650)
-        raiz.update_idletasks()
+        raiz.update()
         assert app.baja_altura is True
         assert app.detalles_visibles is False
         assert pantalla.totales_colapsados is True
@@ -368,19 +388,19 @@ def test_baja_altura_oculta_detalles_y_colapsa_totales(tmp_path, monkeypatch):
         # El usuario puede volver a mostrarlos manualmente.
         app.mostrar_detalles(True)
         pantalla.fijar_totales_colapsados(False)
-        raiz.update_idletasks()
+        raiz.update()
         assert app.detalles_visibles is True
         assert pantalla.totales_colapsados is False
 
         # Operar en poca altura no reabre los detalles involuntariamente.
         # Reingresar a compacto desde amplio para reactivar el auto-ocultado.
         app.aplicar_responsive(1400, 950)
-        raiz.update_idletasks()
+        raiz.update()
         app.aplicar_responsive(1200, 650)
-        raiz.update_idletasks()
+        raiz.update()
         assert app.detalles_visibles is False
         pantalla._mostrar_detalles_operacion()
-        raiz.update_idletasks()
+        raiz.update()
         assert app.detalles_visibles is False
         # La operación queda marcada sin reabrir paneles automáticamente.
         assert pantalla._detalles_usados is True
@@ -392,22 +412,24 @@ def test_no_pierde_seleccion_ni_datos_al_redimensionar(tmp_path, monkeypatch):
     raiz, app = _crear_app(tmp_path, monkeypatch)
     try:
         app.navegar("admin40")
-        raiz.update_idletasks()
+        raiz.update()
         pantalla = app._pantallas["admin40"]
+        # La carga inicial no debe reemplazar las filas sintéticas de la prueba.
+        _esperar(raiz, lambda: not pantalla._tabla_trabajos and pantalla._lote_presentacion is None)
         tabla = pantalla._tabla
         ncols = len(tabla["columns"])
         for i in range(3):
             tabla.insert("", "end", values=tuple(f"v{i}-{j}" for j in range(ncols)))
-        raiz.update_idletasks()
+        raiz.update()
         hijos = list(tabla.get_children())
         tabla.selection_set(hijos[1])
         valores_antes = [tabla.item(h, "values") for h in hijos]
         sel_antes = list(tabla.selection())
 
         app.aplicar_responsive(900, 650)
-        raiz.update_idletasks()
+        raiz.update()
         app.aplicar_responsive(1440, 900)
-        raiz.update_idletasks()
+        raiz.update()
 
         hijos_desp = list(tabla.get_children())
         assert len(hijos_desp) == 3
@@ -425,7 +447,7 @@ def test_tabla_altura_minima_y_botones_visibles(tmp_path, monkeypatch, size, mod
         raiz.geometry(f"{size[0]}x{size[1]}")
         app.navegar(mode)
         app.aplicar_responsive(*size)
-        raiz.update_idletasks()
+        raiz.update()
         try:
             raiz.update()
         except Exception:
@@ -469,19 +491,19 @@ def test_selector_vistas_rep_no_empuja_columnas(tmp_path, monkeypatch):
         raiz.geometry("900x700")
         raiz.update()
         app.navegar("pagos")
-        raiz.update_idletasks()
+        raiz.update()
         pantalla = app._pantallas["pagos"]
         barra = pantalla._barra_tabla
 
         app.aplicar_responsive(900, 700)
-        raiz.update_idletasks()
+        raiz.update()
         assert pantalla._combo_vista.winfo_manager() != ""
         assert pantalla._seg_vista.winfo_manager() == ""
         col = pantalla._btn_columnas
         assert col.winfo_x() + col.winfo_width() <= barra.winfo_width() + 4
 
         app.aplicar_responsive(1440, 900)
-        raiz.update_idletasks()
+        raiz.update()
         assert pantalla._seg_vista.winfo_manager() != ""
         assert pantalla._combo_vista.winfo_manager() == ""
         assert col.winfo_x() + col.winfo_width() <= barra.winfo_width() + 4
@@ -493,7 +515,7 @@ def test_encabezados_envuelven_y_margenes_compactos(tmp_path, monkeypatch):
     raiz, app = _crear_app(tmp_path, monkeypatch)
     try:
         app.navegar("nomina")
-        raiz.update_idletasks()
+        raiz.update()
         pantalla = app._pantallas["nomina"]
         enc = pantalla._encabezado
         assert int(enc._lbl_sub.cget("wraplength")) >= 200
@@ -501,10 +523,10 @@ def test_encabezados_envuelven_y_margenes_compactos(tmp_path, monkeypatch):
         assert int(enc._lbl_sub.cget("wraplength")) <= 400
 
         app.aplicar_responsive(1400, 900)
-        raiz.update_idletasks()
+        raiz.update()
         assert int(pantalla._contenedor.pack_info()["padx"]) == 16
         app.aplicar_responsive(900, 650)
-        raiz.update_idletasks()
+        raiz.update()
         assert int(pantalla._contenedor.pack_info()["padx"]) == 8
     finally:
         _destruir(raiz)
@@ -549,13 +571,13 @@ try:
     app = ConXmlApp(raiz)
     raiz.geometry('900x650')
     app.navegar('admin40')
-    raiz.update_idletasks()
+    raiz.update()
     app._aplicar_responsive_inicial()
-    raiz.update_idletasks()
+    raiz.update()
     pantalla = app._pantallas['admin40']
     assert app.sidebar_compacto
     pantalla._mostrar_detalles_operacion()
-    raiz.update_idletasks()
+    raiz.update()
     assert not app.detalles_visibles
     assert pantalla._resumen.winfo_manager() == ''
     assert pantalla._tabla.winfo_height() / SCALE >= resp.ALTURA_MIN_TABLA

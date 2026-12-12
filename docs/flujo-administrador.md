@@ -14,15 +14,20 @@ privado `ConXml-Windows-dist`. No crea una Release y la app instalada todavía n
 detecta esa versión.
 
 El Administrador sigue el run hasta `completed/success`, descarga el artefacto del
-run y extrae únicamente `ConXml-Setup-X.Y.Z-windows-x64.exe`, verificando el SHA-256
-del sidecar. Debe conservar el `run_id` y la versión para la fase de publicación.
+run y conserva el ZIP, el Setup dentro de `installer/` y sus hashes, verificando
+el SHA-256 del sidecar. Debe conservar el `run_id` y la versión para la publicación.
 
 ## Fase 2: publicar
 
 Solo después de probar y aprobar el Setup, el Administrador inicia
-`.github/workflows/windows-publish.yml`, enviando `version` y `build_run_id`. El
+`.github/workflows/windows-publish.yml`, enviando `version`, `build_run_id`,
+`release_title`, `release_notes` y `signatures_json`. Antes, el editor genera las
+firmas locales del ZIP y el Setup según [Firma de actualizaciones](firma-actualizaciones.md).
+`signatures_json` contiene el JSON público generado; la clave privada permanece
+en el llavero del editor y no se carga al Administrador ni a GitHub. El
 workflow vuelve a verificar que el build elegido terminó correctamente en `main`,
-descarga su artefacto, valida los hashes y publica `vX.Y.Z` con el Setup y el ZIP.
+descarga su artefacto, valida hashes y firmas y publica `vX.Y.Z` con el Setup,
+el ZIP y sus firmas `.sig.json`.
 Desde ese momento la app instalada puede detectar la Release.
 
 La llamada para compilar usa:
@@ -36,7 +41,7 @@ La llamada para publicar usa:
 
 ```http
 POST /repos/Slush-04/ConXml/actions/workflows/windows-publish.yml/dispatches
-{"ref":"main","inputs":{"version":"0.2.13","build_run_id":"123456789"}}
+{"ref":"main","inputs":{"version":"0.3.0","build_run_id":"123456789","release_title":"ConXml 0.3.0","release_notes":"Mejoras de esta versión","signatures_json":"<contenido JSON de update-signatures.json>"}}
 ```
 
 El token fine-grained del Administrador necesita `Actions: Read and write` y

@@ -111,6 +111,8 @@ class LicenseClient:
         self.worker = None
         self.process_lock = None
         self.broken = False
+        self.telemetry = None
+        self.closed = False
         if not self.required:
             return
         if self.mode != 'trial':
@@ -126,6 +128,13 @@ class LicenseClient:
         self.process_lock = InstallationLock(self.directory / 'session.lock')
         try:
             self._load()
+            from conxml import telemetria
+            self.telemetry = telemetria.Journal(self.directory, self.record['device_id'], wall=wall, monotonic=monotonic)
+            from conxml.cloud_notices import NoticeInbox
+            self.notices = NoticeInbox(self.directory)
+            if directory is None:
+                self.telemetry.capture_update_result(Config().logs_dir)
+            telemetria._journal = self.telemetry
         except Exception:
             self.process_lock.close()
             raise
@@ -255,13 +264,17 @@ class LicenseClient:
         if not self.required:
             return
         with self.sync_mutex:
+            if self.closed:
+                raise LicenseError('Esta sesión de ConXml ya terminó.')
             if self.monotonic() < self.next_attempt:
                 raise LicenseError('Espera antes de reintentar la validación.')
             if code is not None and not re.fullmatch(r'[A-Za-z0-9_-]{43}', code):
                 raise LicenseError('El código de licencia no tiene el formato esperado.')
             nonce = str(uuid4())
             data = {'device_id': self.record['device_id'], 'version': __version__,
-                    'os': platform.system(), 'state': 'running', 'nonce': nonce}
+                    'os': (platform.system() + ' ' + platform.release())[:100], 'state': 'running', 'nonce': nonce,
+                    'telemetry': self.telemetry.payload()}
+            data['controls'] = self.control_payload()
             if code is not None:
                 data.update(license_key=code, device_token=self.record['token'],
                             label='Equipo ' + self.record['device_id'][:4].upper())
@@ -288,19 +301,40 @@ class LicenseClient:
                     self.lease = lease
                     self.anchor = (lease.issued_at, started)
                     self.broken = False
+                self.telemetry.acknowledge(result.get('telemetry_ack'), data['telemetry'])
+                self.notices.accept(result.get('controls'), data['controls']['message_acks'], lease.issued_at)
                 self.failures = 0
                 self.next_attempt = self.monotonic() + 300 + random.uniform(0, 30)
                 self.error = ''
-            except (LicenseError, KeyError, TypeError, OSError) as exc:
+            except (LicenseError, KeyError, TypeError, OSError, ValueError) as exc:
                 self.failures += 1
                 delay = exc.seconds if isinstance(exc, RetryLater) else min(3600, 30 * 2 ** min(self.failures, 7))
                 self.next_attempt = self.monotonic() + delay + random.uniform(0, 15)
                 self.error = str(exc) if isinstance(exc, LicenseError) else 'No se pudo guardar o validar el permiso.'
                 raise LicenseError(self.error) from None
 
+    def control_payload(self):
+        with self.mutex:
+            lease = self.lease if self.anchor is not None and not self.broken else None
+            return {'schema': 1, 'lease_ack': None if lease is None else {
+                'license_id': lease.license_id, 'license_revision': lease.license_revision,
+                'device_revision': lease.device_revision}, 'message_acks': self.notices.acknowledgments()}
+
+    def pending_notice(self):
+        if not self.required or self.anchor is None:
+            return None
+        now = max(self.wall(), self.anchor[0] + self.monotonic() - self.anchor[1])
+        return self.notices.pending(now)
+
+    def notice_displayed(self, identifier):
+        self.notices.displayed(identifier)
+        if not self.failures:
+            self.next_attempt = min(self.next_attempt, self.monotonic() + 1)
+
     def start(self):
-        if not self.required or self.worker is not None:
+        if not self.required or self.closed or self.worker is not None:
             return
+        self.telemetry.current['kind'] = 'gui'
         self.worker = threading.Thread(target=self._run, daemon=True, name='conxml-license')
         self.worker.start()
 
@@ -314,13 +348,53 @@ class LicenseClient:
             self.stopped.wait(1)
 
     def close(self):
+        if self.closed:
+            return
+        self.closed = True
         self.stopped.set()
         if self.worker and self.worker is not threading.current_thread():
             self.worker.join(timeout=1)
-        # No se envía 'closed': un cierre tardío no debe ocultar otra sesión.
-        # El servidor mostrará 'inactive' tras su umbral de última señal.
-        if self.process_lock and (self.worker is None or not self.worker.is_alive()):
-            self.process_lock.close()
+        if self.telemetry:
+            self.telemetry.close()
+            from conxml import telemetria
+            if telemetria._journal is self.telemetry:
+                telemetria._journal = None
+        # Mantener el candado hasta terminar el último envío evita solapamientos.
+        # Si hay una validación en curso, el cierre permanece en la outbox local.
+        if self.process_lock and self.sync_mutex.acquire(blocking=False):
+            try:
+                if self.record.get('lease') and not self.failures and not self.broken:
+                    nonce = str(uuid4())
+                    sent = self.telemetry.payload(closed=True)
+                    data = dict(device_id=self.record['device_id'], version=__version__,
+                                os=(platform.system() + ' ' + platform.release())[:100],
+                                state='closed', nonce=nonce, telemetry=sent, controls=self.control_payload())
+                    try:
+                        result = request_json(self.url, '/v1/check-in', data, self.record['token'])
+                        lease = self._verify(result['lease'], nonce)
+                        if self.lease and lease.issued_at < self.lease.issued_at:
+                            raise LicenseError('La respuesta del servicio no es válida.')
+                        if lease.status != 'trial':
+                            # Un cierre también puede recibir una revocación. Registrar
+                            # la denegación antes de salir, con la misma garantía WAL.
+                            with self.mutex:
+                                self.broken = True
+                                self.anchor = None
+                                save_record({'lease': result['lease']}, self.directory / 'lease.json')
+                                self.record['lease'] = result['lease']
+                                self.record['revisions'][lease.license_id] = [lease.license_revision, lease.device_revision]
+                                self.record['last_wall'] = max(self.record['last_wall'], self.wall())
+                                self.record['trusted_now'] = max(self.record['trusted_now'], lease.issued_at)
+                                self._persist()
+                                self.lease = lease
+                                self.broken = False
+                        self.telemetry.acknowledge(result.get('telemetry_ack'), sent)
+                        self.notices.accept(result.get('controls'), data['controls']['message_acks'], lease.issued_at)
+                    except (LicenseError, KeyError, TypeError, OSError, ValueError):
+                        pass
+            finally:
+                self.sync_mutex.release()
+                self.process_lock.close()
 
 
 _client = None

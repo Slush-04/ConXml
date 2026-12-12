@@ -16,6 +16,7 @@ from conxml.updates import Release, UpdateError, Updater, generar_script_actuali
     'child_window', 'root_window', 'root_exited', 'no_window', 'start_failure',
     'rollback_locked', 'rollback_failed', 'backup_failed', 'copy_failed',
     'missing_cli', 'version_mismatch', 'bootloader_busy',
+    'staging_tampered',
 ])
 def test_powershell_recovery(tmp_path, scenario):
     shell = shutil.which('powershell.exe') or shutil.which('pwsh')
@@ -35,7 +36,11 @@ def test_powershell_recovery(tmp_path, scenario):
     script = generar_script_actualizador(
         tmp_path / 'update.ps1', parent_pid=0, target_dir=target,
         staging_dir=staging, backup_dir=backup, log_file=log,
+        expected_hashes={name: hashlib.sha256((staging / name).read_bytes()).hexdigest()
+                         for name in ('conxml.exe', 'conxml-cli.exe')} if scenario == 'staging_tampered' else None,
     )
+    if scenario == 'staging_tampered':
+        (staging / 'conxml.exe').write_bytes(b'modified after signature verification')
     syntax = subprocess.run(
         [shell, '-NoProfile', '-NonInteractive', '-Command',
          "$tokens=$null; $errors=$null; "
@@ -123,9 +128,9 @@ function Copy-Item {
     else:
         assert staging.exists()
         assert 'Actualización completada exitosamente' not in log_text
-        if scenario in ('rollback_failed', 'backup_failed', 'missing_cli', 'bootloader_busy'):
+        if scenario in ('rollback_failed', 'backup_failed', 'missing_cli', 'bootloader_busy', 'staging_tampered'):
             assert 'RELAUNCH' not in log_text
-            if scenario in ('backup_failed', 'missing_cli', 'bootloader_busy'):
+            if scenario in ('backup_failed', 'missing_cli', 'bootloader_busy', 'staging_tampered'):
                 assert (target / 'conxml.exe').read_bytes() == b'old conxml.exe'
         else:
             for name in ('conxml.exe', 'conxml-cli.exe'):
@@ -135,23 +140,24 @@ function Copy-Item {
             assert 'Copia bloqueada (2/30)' in log_text
             assert log_text.index('KILL 101') < log_text.index('KILL 100') < log_text.index('Rollback verificado')
     assert 'KILL 999' not in log_text
-    if scenario not in ('backup_failed', 'missing_cli', 'bootloader_busy'):
+    if scenario not in ('backup_failed', 'missing_cli', 'bootloader_busy', 'staging_tampered'):
         assert (backup / 'conxml.exe').read_bytes() == b'old conxml.exe'
 
 
 @pytest.mark.parametrize('mode', ['ready', 'crashed', 'timeout'])
-def test_helper_handshake_and_persistent_output(tmp_path, monkeypatch, mode):
+def test_helper_handshake_and_persistent_output(tmp_path, monkeypatch, mode, update_signer):
     import conxml.updates as updates
     from types import SimpleNamespace
 
     cache = tmp_path / 'cache'
     cache.mkdir()
-    archive = cache / 'update.zip'
+    archive = cache / 'ConXml-0.3.0-windows-x64.zip'
     with zipfile.ZipFile(archive, 'w') as zipped:
         zipped.writestr('conxml.exe', b'new executable')
         zipped.writestr('conxml-cli.exe', b'new cli')
     data = archive.read_bytes()
     release = Release('0.3.0', 'https://example.com/update.zip', hashlib.sha256(data).hexdigest(), len(data), archive.name)
+    release = update_signer(release)
     updater = Updater(cache, current='0.2.0')
     monkeypatch.setattr(updates, 'Config', lambda: SimpleNamespace(logs_dir=tmp_path / 'logs'))
     monkeypatch.setattr(sys, 'platform', 'win32')

@@ -1,6 +1,8 @@
 """Contrato SOAP y firmas sobre los bytes enviados, sin credenciales reales ni red."""
 import base64
 import hashlib
+import io
+import zipfile
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -14,7 +16,30 @@ from lxml import etree
 from conxml.sat.descarga_masiva import (
     ACTION_AUTH, DS_NS, EXC_C14N, SAT_AUTH_NS, SAT_NS, SOAP_NS, WSSE_NS, WSU_NS,
     ClienteDescargaSAT, CredencialEFirma, ErrorDescargaSAT, FiltroDescarga,
+    guardar_paquete_zip,
 )
+
+
+def test_zip_sat_rechaza_nombres_duplicados(tmp_path):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as z:
+        z.writestr('carpeta/ABC.xml', '<primero/>')
+        z.writestr('otra/abc.xml', '<segundo/>')
+    with pytest.raises(ErrorDescargaSAT, match='duplicados'):
+        guardar_paquete_zip(buffer.getvalue(), tmp_path)
+    assert not (tmp_path / 'ABC.xml').exists()
+    assert not (tmp_path / 'abc.xml').exists()
+
+
+def test_zip_sat_no_sobrescribe_xml_existente(tmp_path):
+    existente = tmp_path / 'factura.xml'
+    existente.write_text('original')
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as z:
+        z.writestr('factura.xml', '<modificado/>')
+    with pytest.raises(ErrorDescargaSAT, match='sobrescribir'):
+        guardar_paquete_zip(buffer.getvalue(), tmp_path)
+    assert existente.read_text() == 'original'
 
 
 @pytest.fixture(scope="module")

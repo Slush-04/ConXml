@@ -11,9 +11,10 @@ import filecmp
 import re
 import shutil
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
-from conxml.cfdi import CFDIParseError, parse_comprobante
+from conxml.cfdi import CFDIParseError, parse_comprobante, parse_pagos
 from conxml.config import Config
 
 DIRECCIONES = ("Recibidos", "Emitidos")
@@ -171,13 +172,15 @@ def seleccionar_xmls(
     direccion: str = "Todos",
     anio: str = "Todos",
     mes: str = "Todos",
+    por_fecha_pago: bool = False,
 ) -> list[Path]:
     """Devuelve XML ubicados en la estructura física de la bóveda.
 
     Para Emitidos y Recibidos solo se consideran carpetas de año y mes:
     con mes ``Todos`` se incluyen XML sueltos en la carpeta del año y XML
     dentro de subcarpetas de mes; con un mes concreto solo se consulta esa
-    carpeta mensual.
+    carpeta mensual. Con por_fecha_pago se leen todos los meses y se filtra
+    el contenido de los REP por FechaPago, conservando las rutas originales.
     """
     raiz = ruta_cliente(config, cliente)
     if not raiz.is_dir():
@@ -185,6 +188,11 @@ def seleccionar_xmls(
     if direccion not in (*DIRECCIONES, "Todos"):
         return []
     direcciones = DIRECCIONES if direccion == "Todos" else (direccion,)
+    if por_fecha_pago:
+        return filtrar_xmls_por_pago([
+            archivo for actual in direcciones for archivo in (raiz / actual).rglob("*")
+            if archivo.is_file() and archivo.suffix.lower() == ".xml"
+        ], anio, mes)
     archivos: list[Path] = []
     for actual in direcciones:
         base = raiz / actual
@@ -216,17 +224,43 @@ def seleccionar_xmls(
             for carpeta in carpetas:
                 if carpeta.is_dir():
                     archivos.extend(
-                        archivo for archivo in carpeta.glob("*.xml")
-                        if archivo.is_file()
+                        archivo for archivo in carpeta.iterdir()
+                        if archivo.is_file() and archivo.suffix.lower() == ".xml"
                     )
     return sorted(archivos)
 
 
-def periodos_disponibles(config: Config, cliente: str) -> tuple[list[str], list[str]]:
+def fechas_de_pago(archivo: Path) -> list[datetime]:
+    """Lee FechaPago sin confundirla con emisión ni timbrado del REP."""
+    try:
+        comprobante = parse_comprobante(archivo)
+        if comprobante.tipo_comprobante == "P":
+            return [p.fecha for p in parse_pagos(comprobante) if p.fecha.year > 1]
+    except (OSError, CFDIParseError, ValueError):
+        pass
+    return []
+
+
+def filtrar_xmls_por_pago(archivos: list[Path], anio: str = "Todos", mes: str = "Todos") -> list[Path]:
+    return sorted(archivo for archivo in archivos if any(
+        (anio == "Todos" or f"{fecha.year:04d}" == anio)
+        and (mes == "Todos" or f"{fecha.month:02d}" == mes)
+        for fecha in fechas_de_pago(archivo)
+    ))
+
+
+def periodos_disponibles(config: Config, cliente: str, por_fecha_pago: bool = False) -> tuple[list[str], list[str]]:
     """Obtiene años y meses de las carpetas físicas de Emitidos/Recibidos."""
     raiz = ruta_cliente(config, cliente)
     anios: set[str] = set()
     meses: set[str] = set()
+    if por_fecha_pago:
+        for archivo in raiz.rglob("*"):
+            if archivo.is_file() and archivo.suffix.lower() == ".xml":
+                for fecha in fechas_de_pago(archivo):
+                    anios.add(f"{fecha.year:04d}")
+                    meses.add(f"{fecha.month:02d}")
+        return sorted(anios, reverse=True), sorted(meses)
     for direccion in DIRECCIONES:
         base = raiz / direccion
         if not base.is_dir():

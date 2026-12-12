@@ -23,6 +23,7 @@ from tkinter import messagebox
 from conxml.config import Config
 from conxml.ui import theme as th
 from conxml.ui.responsive import ajustar_dialogo
+from conxml.ui.scroll import PaginaDesplazable
 from conxml.ui.widgets import BotonPrimario, BotonSecundario
 
 ColumnasDef = list[tuple[str, str, int]]
@@ -119,7 +120,7 @@ class DialogoColumnas(ctk.CTkToplevel):
             text_color=th.TEXTO, font=(th.FUENTE, th.TAM_H3, "bold"),
         ).pack(anchor="w", padx=16, pady=(16, 4))
 
-        marco = ctk.CTkScrollableFrame(self, fg_color=th.FONDO_TARJETA)
+        marco = PaginaDesplazable(self, fg_color=th.FONDO_TARJETA)
         marco.pack(fill="both", expand=True, padx=16, pady=8)
         for clave, texto, _ancho in cols_def:
             var = ctk.BooleanVar(value=clave not in ocultas_set)

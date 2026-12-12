@@ -16,7 +16,7 @@ def test_pdf_conserva_datos_y_complementos(tmp_path, nombre, esperado):
     reader = PdfReader(ruta)
     texto = '\n'.join(p.extract_text() for p in reader.pages)
     assert esperado in texto
-    assert 'UUID:' in texto
+    assert 'Folio fiscal:' in texto
     assert 'representación impresa' in texto
     assert len(reader.pages) > 0
 
@@ -99,4 +99,24 @@ def test_diseno_sat_conserva_pedimento_predial_y_sellos_largos(tmp_path):
     assert 'PREDIAL123' in texto
     assert '500.123456' in texto
     assert sello in ''.join(texto.split())
-    assert pdf.pages[0].mediabox.width > pdf.pages[0].mediabox.height
+    assert tuple(pdf.pages[0].mediabox) == (0, 0, 648, 792)
+
+
+def test_paginacion_sat_repite_identidad_y_numera_total(tmp_path):
+    import copy
+    tree = etree.parse(str(FIXTURES / 'ingreso_iva.xml'))
+    conceptos = tree.find('{http://www.sat.gob.mx/cfd/4}Conceptos')
+    for i in range(30):
+        nuevo = copy.deepcopy(conceptos[0])
+        nuevo.set('Descripcion', f'Último concepto {i}')
+        conceptos.append(nuevo)
+    xml = tmp_path / 'multipagina.xml'
+    tree.write(str(xml), encoding='utf-8')
+    pdf = PdfReader(generar_pdf(xml, tmp_path / 'multipagina.pdf'))
+    assert len(pdf.pages) > 1
+    for numero, pagina in enumerate(pdf.pages, 1):
+        texto = pagina.extract_text()
+        assert f'Página {numero} de {len(pdf.pages)}' in texto
+        assert 'RFC emisor:' in texto
+        assert 'Folio fiscal:' in texto
+    assert 'Último concepto 29' in '\n'.join(p.extract_text() for p in pdf.pages)

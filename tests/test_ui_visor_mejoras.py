@@ -1,6 +1,7 @@
 """Regresiones de búsqueda, enfoque de tabla y separación de CFDI por visor."""
 from pathlib import Path
 from types import SimpleNamespace
+import time
 import tkinter as tk
 
 import customtkinter as ctk
@@ -12,13 +13,22 @@ from conxml.catalog.importer import importar_carpeta
 from conxml.ui.app import ConXmlApp
 
 
+def esperar_tabla(pantalla):
+    limite = time.monotonic() + 5
+    while (pantalla._tabla_trabajos or pantalla._lote_presentacion is not None) and time.monotonic() < limite:
+        pantalla.winfo_toplevel().update()
+        time.sleep(.01)
+    assert not pantalla._tabla_trabajos and pantalla._lote_presentacion is None
+
+
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     monkeypatch.setenv('CONXML_DATA_DIR', str(tmp_path))
     monkeypatch.setattr('conxml.ui.app.Actualizaciones', lambda app: None)
     with Catalogo(tmp_path / 'catalogo.db') as cat:
         cat.crear_cliente('C1', 'Cliente de prueba', 'EKU9003173C9')
-        importar_carpeta(cat, Path(__file__).parent / 'fixtures', 'C1')
+        resultado = importar_carpeta(cat, Path(__file__).parent / 'fixtures', 'C1')
+        cat.guardar_seleccion_boveda('C1', resultado.uuids)
     estado_local.guardar({'sesion': {'cliente': 'C1', 'pantallas': {
         'cfdi40': {'filtros': dict.fromkeys(('uuid', 'rfc', 'serie', 'folio'), '')}
     }}})
@@ -32,6 +42,8 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(ventana, 'ejecutar', lambda *args, **kwargs: None)
     root.geometry('1400x900')
     root.update()
+    for clave in ('admin40', 'pagos', 'nomina'):
+        ventana._crear_pantalla(clave)
     yield ventana
     root.destroy()
     assert not errores, errores
@@ -66,6 +78,7 @@ def test_ampliar_conserva_filas_seleccion_y_restaura_al_salir(app):
     app.navegar('admin40')
     p = app._pantallas['admin40']
     app.master.update()
+    esperar_tabla(p)
     filas = p._tabla.get_children()
     p._tabla.selection_set(filas[0])
     tamano = (p._tabla.winfo_width(), p._tabla.winfo_height())
@@ -89,19 +102,22 @@ def test_cada_visor_consulta_solo_su_tipo_y_totales(app):
     for clave, tipos in [('admin40', {'I', 'E', 'T'}), ('nomina', {'N'}), ('pagos', {'P'})]:
         app.navegar(clave)
         pantalla = app._pantallas[clave]
+        esperar_tabla(pantalla)
         with Catalogo(app.db_path) as cat:
             filas = list(pantalla._consulta(cat))
             esperadas = {f['uuid'] for f in cat.consulta(cliente='C1') if f['tipo_comprobante'] in tipos}
         assert {f['uuid'] for f in filas} == esperadas
         assert pantalla._uuids_visibles() <= esperadas
         if clave != 'pagos':
-            assert {f['uuid'] for f in pantalla._totales_panel._filas} == esperadas
+            assert pantalla._totales_panel._resumenes_preparados['Totales']['total'][0] == len(esperadas)
+            assert pantalla._totales_panel._filas == []  # El visor ya no retiene el catálogo completo.
 
 
 def test_doble_clic_abre_pdf_de_la_fila_y_no_del_encabezado(app, monkeypatch):
     app.navegar('admin40')
     p = app._pantallas['admin40']
     app.master.update()
+    esperar_tabla(p)
     fila = p._tabla.get_children()[1]
     p._tabla.see(fila)
     x, y, ancho, alto = p._tabla.bbox(fila)
@@ -118,6 +134,7 @@ def test_doble_clic_abre_pdf_de_la_fila_y_no_del_encabezado(app, monkeypatch):
 def test_validacion_usa_seleccion_o_vista_filtrada(app, monkeypatch):
     app.navegar('admin40')
     p = app._pantallas['admin40']
+    esperar_tabla(p)
     filas = p._tabla.get_children()
     p._tabla.selection_set(filas[0])
     llamadas = []
@@ -154,4 +171,5 @@ def test_busqueda_pagos_no_muestra_rep_que_no_coincide(app):
         p._vista = vista
         p._configurar_columnas(p._columnas_actuales())
         p._cargar_tabla()
+        esperar_tabla(p)
         assert not p._tabla.get_children()

@@ -82,3 +82,11 @@ data/respaldos/
 *.private.jwk
 .dev.vars
 .dev.vars.*
+
+# Expediente local: versionar únicamente configuraciones predeterminadas.
+/data/**
+!/data/configuraciones/
+!/data/configuraciones/*.json
+/output/
+/web/downloads/
+/Icon?

@@ -33,6 +33,28 @@ Si usas una ruta relativa, crea `web/downloads/` y coloca ahí el archivo. Tambi
 
 No se incluyen los binarios existentes en `dist/`: los paquetes locales revisados son 0.2.25, mientras que el código actual es 0.2.31. Así se evita presentar un paquete anterior como si fuera la versión actual.
 
+Para el alojamiento nuevo se recomiendan enlaces HTTPS a los instaladores firmados
+en un destino público separado. El ZIP de la web descrito a continuación no incluye
+`downloads/` ni ejecutables. Cloudflare Pages tiene un límite de 25 MiB por recurso.
+
+## Preparar la web para otro alojamiento
+
+Desde la raíz del proyecto:
+
+```sh
+python3 scripts/package_web.py
+```
+
+Se genera `dist/conxml-web.zip`, con `index.html` en la raíz y únicamente CSS,
+JavaScript y recursos públicos. Puedes usarlo para una carga directa en Cloudflare
+Pages. Se excluyen Python, README, lanzadores, datos de clientes, certificados,
+instaladores y proyectos editables de videos. El sitio conserva su diseño actual.
+
+La recomendación de alojamiento y el orden para privatizar el código sin perder
+las actualizaciones están en [Producto y distribución](../docs/producto-y-distribucion.md).
+El paquete preparado todavía no equivale a un despliegue: faltan un destino de
+alojamiento y enlaces a una compilación firmada aprobada.
+
 ## Videos del proyecto
 
 La sección “Ver videos” presenta dos piezas locales en formato MP4, con imágenes de portada:

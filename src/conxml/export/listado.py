@@ -233,10 +233,11 @@ def exportar_listado(
     desde: str | None = None,
     hasta: str | None = None,
     tipos: tuple[str, ...] | None = None,
+    seleccion_boveda: bool = False,
 ) -> Path:
     """Genera un Excel con el listado general (47 columnas, paridad Mi Admin XML)."""
     destino = Path(destino)
-    filas = catalogo.consulta(cliente=cliente, desde=desde, hasta=hasta, tipos=tipos)
+    filas = catalogo.consulta(cliente=cliente, desde=desde, hasta=hasta, tipos=tipos, seleccion_boveda=seleccion_boveda)
 
     wb = Workbook()
     ws = wb.active

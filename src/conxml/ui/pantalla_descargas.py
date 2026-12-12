@@ -114,6 +114,8 @@ class PantallaDescargas(ctk.CTkFrame):
         self._desde = tk.StringVar(value=date.today().replace(day=1).strftime("%d/%m/%Y"))
         self._hasta = tk.StringVar(value=date.today().strftime("%d/%m/%Y"))
         self._tipo = tk.StringVar(value="Todos")
+        self._ampliar_pagos = tk.BooleanVar(value=False)
+        self._emitidos_hasta = tk.StringVar(value=date.today().strftime("%d/%m/%Y"))
         campos = ctk.CTkFrame(solicitud, fg_color="transparent")
         campos.grid(row=1, column=0, sticky="ew")
         campos.columnconfigure((0, 1), weight=1, uniform="campos_sat")
@@ -130,8 +132,27 @@ class PantallaDescargas(ctk.CTkFrame):
             else:
                 entrada = SelectorFecha(grupo, variable=variable, anio_completo=True)
             entrada.pack(fill="x", pady=(2, 0))
+        self._chk_ampliar_pagos = ctk.CTkCheckBox(
+            solicitud, text="Buscar REP emitidos después del periodo", variable=self._ampliar_pagos,
+            command=self._alternar_ampliacion_pagos, text_color=th.TEXTO,
+            font=(th.FUENTE, th.TAM_NOTA),
+        )
+        self._chk_ampliar_pagos.grid(row=2, column=0, sticky="w", pady=(2, 8))
+        self._panel_ampliar_pagos = ctk.CTkFrame(solicitud, fg_color="transparent")
+        self._panel_ampliar_pagos.grid(row=3, column=0, sticky="ew")
+        self._panel_ampliar_pagos.columnconfigure(1, weight=1)
+        ctk.CTkLabel(self._panel_ampliar_pagos, text="Emitidos hasta", text_color=th.TEXTO_SECUNDARIO).grid(row=0, column=0, padx=(0, 8))
+        SelectorFecha(self._panel_ampliar_pagos, variable=self._emitidos_hasta, anio_completo=True).grid(row=0, column=1, sticky="ew")
+        self._panel_ampliar_pagos.grid_remove()
+        nota = ctk.CTkLabel(
+            solicitud, text="El SAT descarga por fecha de emisión. Para incluir REP tardíos, amplía hasta una fecha conocida; "
+            "después selecciona Fecha de pago (REP) en Bóveda. Los XML aún no emitidos o fuera del rango no se incluyen.",
+            text_color=th.TEXTO_SECUNDARIO, justify="left", anchor="w", font=(th.FUENTE, th.TAM_NOTA),
+        )
+        nota.grid(row=4, column=0, sticky="ew", pady=(6, 4))
+        texto_adaptable(nota, solicitud)
         self._btn_solicitar = BotonPrimario(solicitud, "Solicitar al SAT", self._solicitar)
-        self._btn_solicitar.grid(row=2, column=0, pady=(4, 0), sticky="")
+        self._btn_solicitar.grid(row=5, column=0, pady=(4, 0), sticky="")
 
         historial = PanelCard(self._contenedor)
         historial.pack(fill="both", expand=True, pady=(0, 8))
@@ -424,20 +445,33 @@ class PantallaDescargas(ctk.CTkFrame):
             raise ErrorDescargaSAT("Registra el RFC del cliente antes de solicitar CFDI.")
         return cliente, rfc
 
+    def _alternar_ampliacion_pagos(self) -> None:
+        if self._ampliar_pagos.get():
+            self._tipo.set("Pago")
+            self._panel_ampliar_pagos.grid()
+        else:
+            self._panel_ampliar_pagos.grid_remove()
+
+    def _filtro_solicitud(self, rfc: str) -> FiltroDescarga:
+        desde = SelectorFecha._parsear(self._desde.get())
+        hasta = SelectorFecha._parsear(self._hasta.get())
+        if desde is None or hasta is None or hasta < desde:
+            raise ErrorDescargaSAT("Revisa las fechas Desde y Hasta. Usa DD/MM/AAAA y un rango válido.")
+        tipo = TIPOS[self._tipo.get()]
+        if self._ampliar_pagos.get():
+            ampliado = SelectorFecha._parsear(self._emitidos_hasta.get())
+            if ampliado is None or ampliado < hasta:
+                raise ErrorDescargaSAT("Emitidos hasta debe ser igual o posterior al final del periodo de pagos.")
+            hasta, tipo = ampliado, "P"
+        filtro = FiltroDescarga(rfc, self._direccion.get(), desde, hasta, tipo)
+        filtro.validar()
+        return filtro
+
     def _solicitar(self) -> None:
         try:
             cliente, rfc = self._datos_cliente()
             cer, key, password = self._credenciales()
-            desde = SelectorFecha._parsear(self._desde.get())
-            hasta = SelectorFecha._parsear(self._hasta.get())
-            if desde is None or hasta is None:
-                raise ErrorDescargaSAT("Revisa las fechas Desde y Hasta. Usa DD/MM/AAAA o selecciónalas en el calendario.")
-            filtro = FiltroDescarga(
-                rfc=rfc, direccion=self._direccion.get(),
-                fecha_inicial=desde, fecha_final=hasta,
-                tipo_comprobante=TIPOS[self._tipo.get()],
-            )
-            filtro.validar()
+            filtro = self._filtro_solicitud(rfc)
             with Catalogo(self.app.db_path) as catalogo:
                 anteriores = catalogo.solicitudes_descarga_cliente(cliente)
             existente = next((fila for fila in anteriores if (
@@ -580,8 +614,7 @@ class PantallaDescargas(ctk.CTkFrame):
             text=(f"{len(filas)} solicitudes de este cliente" if filas
                   else "Aún no hay solicitudes para este cliente.")
         )
-        for iid in self._tabla.get_children():
-            self._tabla.delete(iid)
+        self._tabla.delete(*self._tabla.get_children())
         for fila in filas:
             desde = date.fromisoformat(fila['fecha_inicial']).strftime("%d/%m/%Y")
             hasta = date.fromisoformat(fila['fecha_final']).strftime("%d/%m/%Y")

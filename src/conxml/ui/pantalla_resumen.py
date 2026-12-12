@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from datetime import datetime
 import tkinter as tk
-from tkinter import ttk
 
 import customtkinter as ctk
 
@@ -63,17 +62,7 @@ class PantallaResumen(ctk.CTkFrame):
         self._lectura = 0
         self._contenedor = PaginaDesplazable(self, fg_color="transparent")
         self._contenedor.pack(fill="both", expand=True, padx=16, pady=16)
-        # La barra nativa evita el update_idletasks recursivo de CTkScrollbar
-        # cuando se redistribuyen muchas tarjetas y etiquetas adaptables.
-        barra_anterior = self._contenedor._scrollbar
-        posicion_barra = barra_anterior.grid_info()
-        barra_anterior.grid_remove()
-        self._barra_scroll = ttk.Scrollbar(
-            self._contenedor._parent_frame, orient="vertical",
-            command=self._contenedor._parent_canvas.yview,
-        )
-        self._barra_scroll.grid(**posicion_barra)
-        self._contenedor._parent_canvas.configure(yscrollcommand=self._barra_scroll.set)
+        self._barra_scroll = self._contenedor._barra_scroll
 
         self._encabezado = Encabezado(
             self._contenedor, "Tu espacio de trabajo",

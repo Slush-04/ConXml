@@ -50,7 +50,7 @@ try {
     # Staging usa los binarios recién compilados; la prueba verifica reaplicación,
     # cierre real del bootloader, copia, versión CLI y apertura de GUI.
     $code = @'
-import os, shutil
+import hashlib, os, shutil
 from pathlib import Path
 from conxml import __version__
 from conxml.updates import generar_script_actualizador
@@ -63,7 +63,9 @@ print(generar_script_actualizador(root / 'update.ps1',
     parent_pid=int(os.environ['CONXML_SMOKE_PID']),
     target_dir=Path(os.environ['CONXML_SMOKE_TARGET']), staging_dir=staging,
     backup_dir=root / 'backup', log_file=root / 'update.log',
-    expected_version=__version__, ready_file=root / 'ready', show_completion=False))
+    expected_version=__version__, ready_file=root / 'ready', show_completion=False,
+    expected_hashes={name: hashlib.sha256((staging / name).read_bytes()).hexdigest()
+                     for name in ('conxml.exe', 'conxml-cli.exe')}))
 '@
     $script = & $py -c $code
     if ($LASTEXITCODE -ne 0) { throw 'No se generó el helper' }

@@ -25,6 +25,11 @@ def interfaz(tmp_path, monkeypatch):
     app = ConXmlApp(root, cliente_actual="DEMO")
     # Estas pruebas solo verifican presentación; no se lanzan consultas asíncronas.
     monkeypatch.setattr(app, "ejecutar", lambda *args, **kwargs: None)
+    # Mapear la ventana con eventos normales antes de cualquier medida idle.
+    root.update()
+    # Las pantallas de administración se crean al abrirse por primera vez.
+    for clave in ("admin40", "pagos", "nomina"):
+        app._crear_pantalla(clave)
     yield root, app
     root.destroy()
     assert not errores_callback, errores_callback
@@ -34,6 +39,9 @@ def interfaz(tmp_path, monkeypatch):
 def test_controles_no_desbordan_sus_paneles(interfaz, tamano):
     root, app = interfaz
     root.geometry(f"{tamano[0]}x{tamano[1]}")
+    # Procesar también los eventos de la ventana nativa antes de medir.
+    # En Tk 9/macOS, solo vaciar los eventos idle puede atascar el layout.
+    root.update()
     app.aplicar_responsive(*tamano)
     for clave in ("clientes", "boveda", "descargas", "admin40", "pagos", "nomina", "ajustes"):
         pantalla = app._pantallas[clave]
@@ -41,7 +49,7 @@ def test_controles_no_desbordan_sus_paneles(interfaz, tamano):
         for otra in app._pantallas.values():
             otra.place_forget()
         pantalla.place(relwidth=1, relheight=1)
-        root.update_idletasks()
+        root.update()
         def verificar(widget):
             for hijo in widget.winfo_children():
                 if isinstance(hijo, (ctk.CTkButton, ctk.CTkEntry, ctk.CTkComboBox, ctk.CTkCheckBox)) and hijo.winfo_viewable():
@@ -58,7 +66,7 @@ def test_resumen_vacio_con_metricas_y_accion(interfaz):
     pantalla = app._pantallas["resumen"]
     pantalla._presentar({"total": 0, "estatus": {"Vigente": 0, "Cancelado": 0, "Sin validar": 0,
                                                "No Encontrado": 0}, "clientes": 1, "errores": 0})
-    root.update_idletasks()
+    root.update()
     assert len(pantalla._tarjetas_metrica) == 4
     assert all(t.winfo_manager() == "grid" for t in pantalla._tarjetas_metrica)
     assert all(t.lbl_valor.cget("text") == "0" for t in pantalla._tarjetas_metrica)
@@ -75,7 +83,7 @@ def test_barra_refluye_y_conserva_controles(interfaz, monkeypatch):
     barra = BarraAdaptable(root, width=500)
     barra.place(x=0, y=0)
     botones = [barra.agregar(BotonSecundario(barra, str(i))) for i in range(4)]
-    root.update_idletasks()
+    root.update()
     assert len({b.winfo_y() for b in botones}) == 1
     barra.configure(width=260)
     # Feed logical sizes directly: Windows CI's Tk reports a different
@@ -85,7 +93,7 @@ def test_barra_refluye_y_conserva_controles(interfaz, monkeypatch):
         monkeypatch.setattr(boton, "winfo_reqwidth", lambda: 112)
         monkeypatch.setattr(boton, "winfo_reqheight", lambda: 32)
     barra._acomodar()
-    root.update_idletasks()
+    root.update()
     posiciones, alto = barra._distribucion
     assert len({y for _x, y in posiciones}) == 2, (barra._distribucion, posiciones)
     assert alto == 72
@@ -98,19 +106,20 @@ def test_calendarios_sat_seleccionan_fechas_independientes(interfaz):
     root, app = interfaz
     pantalla = app._pantallas["descargas"]
     pantalla.place(relwidth=1, relheight=1)
-    root.update_idletasks()
+    root.update()
     def selectores(widget):
         for hijo in widget.winfo_children():
             if isinstance(hijo, SelectorFecha):
                 yield hijo
             else:
                 yield from selectores(hijo)
-    desde, hasta = list(selectores(pantalla))
+    desde, hasta, emitidos_hasta = list(selectores(pantalla))
+    emitidos_hasta.set("10/12/2026")
     desde.set("01/03/2024")
     hasta.set("07/10/2026")
     desde._abrir_calendario()
     desde._mover_mes(-1)
-    root.update_idletasks()
+    root.update()
     assert desde._popup.winfo_viewable()
     boton_29 = next(b for b in desde._marco_dias.winfo_children()
                     if isinstance(b, ctk.CTkButton) and b.cget("text") == "29")
@@ -125,6 +134,14 @@ def test_calendarios_sat_seleccionan_fechas_independientes(interfaz):
     desde.set("01102026")
     desde._normalizar()
     assert pantalla._desde.get() == "01/10/2026"
+    assert pantalla._emitidos_hasta.get() == "10/12/2026"
+    pantalla._ampliar_pagos.set(True)
+    pantalla._alternar_ampliacion_pagos()
+    assert pantalla._tipo.get() == "Pago"
+    assert pantalla._panel_ampliar_pagos.winfo_manager() == "grid"
+    pantalla._ampliar_pagos.set(False)
+    pantalla._alternar_ampliacion_pagos()
+    assert not pantalla._panel_ampliar_pagos.winfo_manager()
 
 
 def test_solicitud_sat_convierte_fechas_con_barras_y_rechaza_invalidas(interfaz, monkeypatch):
@@ -147,5 +164,5 @@ def test_solicitud_sat_convierte_fechas_con_barras_y_rechaza_invalidas(interfaz,
     assert len(filtros) == 1
     pantalla._desde.set("08/10/2026")
     pantalla._solicitar()
-    assert "posterior" in avisos[-1][1]
+    assert "rango válido" in avisos[-1][1]
     assert len(filtros) == 1

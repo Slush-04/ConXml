@@ -1,5 +1,6 @@
 from pathlib import Path
 import tkinter as tk
+import time
 import zipfile
 
 import customtkinter as ctk
@@ -20,13 +21,17 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setenv('CONXML_DATA_DIR', str(tmp_path))
     with Catalogo(tmp_path / 'catalogo.db') as cat:
         cat.crear_cliente('C1', 'Cliente de prueba', 'EKU9003173C9')
-        importar_carpeta(cat, FIXTURES, 'C1')
+        resultado = importar_carpeta(cat, FIXTURES, 'C1')
+        cat.guardar_seleccion_boveda('C1', resultado.uuids)
     try:
         root = ctk.CTk()
     except tk.TclError as exc:
         pytest.skip(f"La prueba visual requiere Tcl/Tk disponible en el sistema: {exc}")
     ventana = ConXmlApp(root, cliente_actual='C1')
-    root.update_idletasks()
+    # Mapear también la ventana nativa antes de comprobar su presentación.
+    root.update()
+    for clave in ('admin40', 'pagos', 'nomina'):
+        ventana._crear_pantalla(clave)
     yield ventana
     try:
         root.destroy()
@@ -39,6 +44,10 @@ def test_pdf_lote_respeta_vista_y_seleccion(app, tmp_path, monkeypatch):
     pantalla = app._pantallas['admin40']
     pantalla._filtros['uuid'].insert(0, '426614174000')
     pantalla._aplicar_filtros()
+    limite = time.monotonic() + 5
+    while (pantalla._tabla_trabajos or pantalla._lote_presentacion is not None) and time.monotonic() < limite:
+        app.master.update()
+        time.sleep(.01)
     items = pantalla._tabla.get_children()
     assert len(items) == 1
     pantalla._tabla.selection_set(items[0])
@@ -75,7 +84,7 @@ def test_vista_previa_local_pagina_y_guarda(app, tmp_path, monkeypatch):
     app.master.update_idletasks()
     assert len(visor.doc) > 1
     ancho_original = visor.imagen.winfo_reqwidth()
-    visor._cambiar_zoom(.5)
+    visor._cambiar_zoom(2.0)
     assert visor.imagen.winfo_reqwidth() > ancho_original
     assert float(visor.canvas.cget('scrollregion').split()[2]) > visor.canvas.winfo_width()
     visor._ajustar_ancho()

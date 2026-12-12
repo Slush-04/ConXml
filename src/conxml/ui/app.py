@@ -21,6 +21,7 @@ from conxml.diagnostico import registrar_inicio, mostrar_error_fatal
 from conxml.respaldos import respaldo_automatico
 from conxml.ui import responsive as resp
 from conxml.ui import theme as th
+from conxml.ui.scroll import PaginaDesplazable
 from conxml.ui.pantalla_admin import (
     MODO_CFDI40,
     MODO_NOMINA,
@@ -132,6 +133,9 @@ class ConXmlApp(ctk.CTkFrame):
             pass
         self.db_path = Config().db_path
         self._cola: queue.Queue = queue.Queue()
+        self._progreso_lock = threading.Lock()
+        self._progreso_en_cola = False
+        self._progreso_reciente: tuple[int, int] | None = None
         self._ocupada = False
         self._operacion_texto = ""
         self._operacion_pantalla = None
@@ -226,7 +230,7 @@ class ConXmlApp(ctk.CTkFrame):
         self._lbl_cliente.pack(anchor="w", fill="x", padx=10, pady=(1, 8))
 
         # Navegación desplazable; el pie reserva espacio para actualizar.
-        self._zona_nav = ctk.CTkScrollableFrame(
+        self._zona_nav = PaginaDesplazable(
             self._panel_lateral, fg_color=th.FONDO_SIDEBAR, corner_radius=0
         )
         self._zona_nav.pack(fill="both", expand=True, padx=4)
@@ -332,14 +336,15 @@ class ConXmlApp(ctk.CTkFrame):
         self._progreso_operacion.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
         self._estado_operacion.grid_remove()
 
-        self._pantallas: dict[str, ctk.CTkFrame | tk.Frame] = {}
+        self._pantallas: dict[str, ctk.CTkFrame | tk.Frame | None] = {}
         self._pantallas["clientes"] = PantallaClientes(self._contenido, self)
         self._pantallas["resumen"] = PantallaResumen(self._contenido, self)
         self._pantallas["boveda"] = PantallaBoveda(self._contenido, self)
         self._pantallas["descargas"] = PantallaDescargas(self._contenido, self)
-        self._pantallas["admin40"] = PantallaAdministracion(self._contenido, self, modo=MODO_CFDI40)
-        self._pantallas["pagos"] = PantallaAdministracion(self._contenido, self, modo=MODO_PAGOS)
-        self._pantallas["nomina"] = PantallaAdministracion(self._contenido, self, modo=MODO_NOMINA)
+        # Las tablas administrativas se crean al abrir cada sección por primera vez.
+        self._pantallas["admin40"] = None
+        self._pantallas["pagos"] = None
+        self._pantallas["nomina"] = None
         self._pantallas["ajustes"] = PantallaAjustes(self._contenido, self)
         # La pantalla inicial activa se define al llamar a navegar("resumen")
 
@@ -456,9 +461,25 @@ class ConXmlApp(ctk.CTkFrame):
             pantalla.al_ocultar()
             return "break"
 
+    def _crear_pantalla(self, clave: str) -> ctk.CTkFrame | tk.Frame:
+        pantalla = self._pantallas.get(clave)
+        if pantalla is not None:
+            return pantalla
+        modos = {
+            "admin40": MODO_CFDI40,
+            "pagos": MODO_PAGOS,
+            "nomina": MODO_NOMINA,
+        }
+        if clave not in modos:
+            raise KeyError(f"Sección desconocida: {clave}")
+        pantalla = PantallaAdministracion(self._contenido, self, modo=modos[clave])
+        self._pantallas[clave] = pantalla
+        return pantalla
+
     def navegar(self, clave: str, primero: bool = False) -> None:
+        pantalla_nueva = self._crear_pantalla(clave)
         anterior = self._pantalla_actual
-        if anterior is not None and anterior is not self._pantallas[clave]:
+        if anterior is not None and anterior is not pantalla_nueva:
             al_ocultar = getattr(anterior, "al_ocultar", None)
             if callable(al_ocultar):
                 al_ocultar()
@@ -485,8 +506,9 @@ class ConXmlApp(ctk.CTkFrame):
                 self._indicadores[clave].configure(fg_color=th.SIDEBAR_ACENTO)
 
         for p in self._pantallas.values():
-            p.place_forget()
-        self._pantalla_actual = self._pantallas[clave]
+            if p is not None:
+                p.place_forget()
+        self._pantalla_actual = pantalla_nueva
         self._pantalla_actual.place(relx=0, rely=0, relwidth=1, relheight=1)
         self._pantalla_actual.tkraise()
         if hasattr(self._pantalla_actual, "al_mostrar"):
@@ -582,7 +604,7 @@ class ConXmlApp(ctk.CTkFrame):
             return
         self._detalles_visibles = visible
         for pantalla in self._pantallas.values():
-            if hasattr(pantalla, "al_alternar_detalles"):
+            if pantalla is not None and hasattr(pantalla, "al_alternar_detalles"):
                 pantalla.al_alternar_detalles(visible)
 
     # ── Interfaz adaptable ──────────────────────────────────────────────
@@ -635,6 +657,8 @@ class ConXmlApp(ctk.CTkFrame):
             self._aplicar_modo_altura(baja)
         # Propagar modo compacto a las pantallas (márgenes, selector REP, etc.)
         for pantalla in self._pantallas.values():
+            if pantalla is None:
+                continue
             aplicar = getattr(pantalla, "aplicar_modo_compacto", None)
             if callable(aplicar):
                 try:
@@ -698,6 +722,15 @@ class ConXmlApp(ctk.CTkFrame):
         else:
             logger.info("%s", texto)
 
+    def _encolar_progreso(self, actual: int, total: int) -> None:
+        """Conserva el avance más reciente sin acumular eventos del worker."""
+        with self._progreso_lock:
+            if self._progreso_en_cola:
+                self._progreso_reciente = (actual, total)
+                return
+            self._progreso_en_cola = True
+        self._cola.put(("progreso", actual, total))
+
     def ejecutar(self, fn, al_terminar, texto: str, con_progreso: bool = False, al_error=None) -> bool:
         if self._ocupada:
             messagebox.showinfo(
@@ -721,6 +754,8 @@ class ConXmlApp(ctk.CTkFrame):
         self._progreso_operacion.configure(mode="indeterminate")
         self._progreso_operacion.start()
         for pantalla in self._pantallas.values():
+            if pantalla is None:
+                continue
             for boton in getattr(pantalla, "botones", []):
                 boton.configure(state="disabled")
         self.registro(f"==> {texto}")
@@ -728,11 +763,13 @@ class ConXmlApp(ctk.CTkFrame):
         def trabajo() -> None:
             try:
                 if con_progreso:
-                    progreso = lambda a, t: self._cola.put(("progreso", a, t))
+                    progreso = self._encolar_progreso
                     resultado = fn(progreso)
                 else:
                     resultado = fn()
             except Exception as exc:
+                from conxml.telemetria import report_error
+                report_error('operation_failed', exc)
                 self._cola.put(("error", traceback.format_exc(), al_error, exc))
                 return
             self._cola.put(("listo", al_terminar, resultado))
@@ -742,11 +779,16 @@ class ConXmlApp(ctk.CTkFrame):
 
     def _procesar_cola(self) -> None:
         try:
-            while True:
+            procesados = 0
+            while procesados < 32:
                 item = self._cola.get_nowait()
+                procesados += 1
                 tipo = item[0]
                 if tipo == "progreso":
-                    actual, total = item[1:3]
+                    with self._progreso_lock:
+                        actual, total = self._progreso_reciente or item[1:3]
+                        self._progreso_reciente = None
+                        self._progreso_en_cola = False
                     if total > 0:
                         self._progreso_operacion.stop()
                         self._progreso_operacion.configure(mode="determinate")
@@ -754,10 +796,10 @@ class ConXmlApp(ctk.CTkFrame):
                         self._texto_operacion.configure(text=f"{self._operacion_texto} · {actual}/{total}" + (" · Se cerrará al terminar" if self._cierre_solicitado else ""))
                     pantalla = self._operacion_pantalla
                     if pantalla is not None and hasattr(pantalla, "on_progreso"):
-                        pantalla.on_progreso(item[1], item[2])
+                        pantalla.on_progreso(actual, total)
                     actualizaciones = getattr(self, "actualizaciones", None)
                     if actualizaciones is not None:
-                        actualizaciones.on_progreso(item[1], item[2])
+                        actualizaciones.on_progreso(actual, total)
                 elif tipo == "error":
                     self._terminar_operacion()
                     actualizaciones = getattr(self, "actualizaciones", None)
@@ -784,7 +826,9 @@ class ConXmlApp(ctk.CTkFrame):
                         return
         except queue.Empty:
             pass
-        except Exception:
+        except Exception as exc:
+            from conxml.telemetria import report_error
+            report_error('result_failed', exc)
             self.registro("ERROR: " + traceback.format_exc())
             messagebox.showerror("Error al mostrar resultado", "No se pudo mostrar el progreso o resultado de la operación. Consulta el diagnóstico.", parent=self)
         finally:
@@ -803,6 +847,8 @@ class ConXmlApp(ctk.CTkFrame):
         self._estado_operacion.grid_remove()
         self._operacion_pantalla = None
         for pantalla in self._pantallas.values():
+            if pantalla is None:
+                continue
             for boton in getattr(pantalla, "botones", []):
                 boton.configure(state="normal")
 
@@ -828,7 +874,7 @@ class ConXmlApp(ctk.CTkFrame):
         self.master.destroy()
 
     def guardar_sesion(self):
-        pantallas = {p.modo: p.estado_sesion() for p in self._pantallas.values() if hasattr(p, 'estado_sesion')}
+        pantallas = {p.modo: p.estado_sesion() for p in self._pantallas.values() if p is not None and hasattr(p, 'estado_sesion')}
         estado_local.guardar({'sesion': {'cliente': self.cliente_actual, 'pantalla': getattr(self, '_clave_pantalla', 'resumen'), 'detalles_visibles': self._detalles_visibles, 'pantallas': pantallas}})
 
     def recargar_datos_locales(self):
@@ -898,6 +944,11 @@ def main() -> None:
             pass
         raiz.configure(fg_color=th.FONDO)
         _aplicar_icono(raiz)
+        def technical_callback_error(exc_type, exc_value, exc_tb):
+            from conxml.telemetria import report_error
+            report_error('ui_callback_failed', exc_value)
+            tk.Tk.report_callback_exception(raiz, exc_type, exc_value, exc_tb)
+        raiz.report_callback_exception = technical_callback_error
         logger.info("Ventana principal creada")
         # La ventana raíz también se usa como selector inicial. Mantenerla visible
         # evita depender de un Toplevel transitorio cuyo padre está oculto, estado
@@ -952,6 +1003,8 @@ def main() -> None:
         logger.info("Iniciando ciclo de eventos de Tk")
         raiz.mainloop()
     except Exception as exc:
+        from conxml.telemetria import report_error
+        report_error('startup_failed', exc)
         mostrar_error_fatal("Error al iniciar ConXml", f"Fallo durante la inicialización de la interfaz:\n{exc}")
         raise
     finally:

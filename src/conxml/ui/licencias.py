@@ -2,7 +2,7 @@
 import queue
 import threading
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
 
 from conxml.licencias import LicenseError
 from conxml.licensing_client import get_client
@@ -36,7 +36,7 @@ class LicenseView:
         body = ttk.Frame(window, padding=24)
         body.pack(fill='both', expand=True)
         ttk.Label(body, text='Licencia de prueba', font=('TkDefaultFont', 18, 'bold')).pack(anchor='w')
-        ttk.Label(body, text='La activación requiere internet. Se comparte el identificador de instalación,\nversión, sistema, actividad y última IP con el servicio de licencias.\nLos XML, RFC y credenciales fiscales permanecen en tu equipo.\nAl vencer o bloquearse el acceso, tus archivos se conservan.',
+        ttk.Label(body, text='La activación requiere internet. Se comparte el identificador de instalación,\nversión, sistema, sesiones, categorías de error y última IP con el servicio.\nLos XML, RFC y credenciales fiscales permanecen en tu equipo.\nAl vencer o bloquearse el acceso, tus archivos se conservan.',
                   wraplength=550, justify='left').pack(anchor='w', pady=12)
         self.status = ttk.Label(body, text=self.client.error, wraplength=550, justify='left')
         self.status.pack(anchor='w', pady=8)
@@ -95,4 +95,16 @@ class LicenseView:
                 self.show()
             elif self.window and not self.busy:
                 self.status.configure(text=self.client.error)
+        app = getattr(self.root, '_conxml_app', None)
+        grab = self.root.grab_current()
+        if (not self.busy and not (app and app._ocupada) and
+                (grab is None or grab is self.window)):
+            notice = self.client.pending_notice()
+            if notice:
+                messagebox.showinfo('Aviso de ConXml', notice['text'], parent=self.window or self.root)
+                try:
+                    self.client.notice_displayed(notice['id'])
+                except OSError:
+                    # No confirmar al servidor si no se pudo persistir la presentación.
+                    pass
         self.root.after(500, self.poll)

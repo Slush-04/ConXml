@@ -14,6 +14,7 @@ from conxml import estado_local
 from conxml.archivos import abrir_local
 from conxml.respaldos import crear_respaldo, restaurar_respaldo
 from conxml.ui import theme as th
+from conxml.ui.iconos import icono
 from conxml.ui.scroll import PaginaDesplazable
 from conxml.ui.periodicidad_sat import ConfiguracionPeriodicaSAT
 from conxml.ui.monitoreo import ConfiguracionMonitoreo
@@ -37,26 +38,26 @@ class PantallaAjustes(ctk.CTkFrame):
             contenedor,
             "Configuración",
             "Administra el comportamiento de lectura, almacenamiento y mantenimiento de la base de datos.",
-        ).pack(fill="x", pady=(0, 20))
+        ).pack(fill="x", pady=(0, 12))
 
         # Tarjeta 1: Opciones de lectura y mantenimiento
         card_opciones = PanelCard(contenedor)
-        card_opciones.pack(fill="x", pady=(0, 16))
+        card_opciones.pack(fill="x", pady=(0, 10))
 
         content_op = ctk.CTkFrame(card_opciones, fg_color="transparent")
-        content_op.pack(fill="both", expand=True, padx=20, pady=18)
+        content_op.pack(fill="both", expand=True, padx=16, pady=12)
 
         ctk.CTkLabel(
             content_op,
             text="Lectura y catálogo",
-            text_color=th.TEXTO_SECUNDARIO,
-            font=(th.FUENTE, th.TAM_NOTA, "bold"),
+            text_color=th.TEXTO,
+            font=(th.FUENTE, th.TAM_BODY, "bold"),
         ).pack(anchor="w", pady=(0, 10))
 
         self.limpiar_al_leer = tk.BooleanVar(value=estado_local.cargar().get('limpiar_al_leer', False))
         self.chk_limpiar = ctk.CTkCheckBox(
             content_op,
-            text="Limpiar catálogo de trabajo automáticamente al leer carpetas",
+            text="Sustituir el catálogo al leer nuevas carpetas",
             variable=self.limpiar_al_leer,
             command=lambda: estado_local.guardar({'limpiar_al_leer': self.limpiar_al_leer.get()}),
             fg_color=th.PRIMARIO,
@@ -66,7 +67,7 @@ class PantallaAjustes(ctk.CTkFrame):
             corner_radius=4,
             font=(th.FUENTE, th.TAM_BODY),
         )
-        self.chk_limpiar.pack(anchor="w", pady=(0, 16))
+        self.chk_limpiar.pack(anchor="w", pady=(0, 3))
 
         ctk.CTkLabel(
             content_op,
@@ -76,30 +77,17 @@ class PantallaAjustes(ctk.CTkFrame):
             font=(th.FUENTE, th.TAM_NOTA),
             wraplength=700,
             justify="left",
-        ).pack(anchor="w", pady=(0, 16))
+        ).pack(anchor="w", pady=(0, 10))
 
-        # Botón de mantenimiento
-        frame_btn = ctk.CTkFrame(content_op, fg_color="transparent")
-        frame_btn.pack(anchor="w")
-
-        self.btn_vaciar = BotonSecundario(
-            frame_btn, "Vaciar catálogo…", self._confirmar_limpieza
-        )
-        self.btn_vaciar.configure(text_color=th.ROJO, hover_color=th.ROJO_FONDO)
-        self.btn_vaciar.pack(side="left")
-
-        # Tarjeta 2: Estado de la base de datos
-        card_info = PanelCard(contenedor)
-        card_info.pack(fill="x", pady=(0, 16))
-
-        content_info = ctk.CTkFrame(card_info, fg_color="transparent")
-        content_info.pack(fill="both", expand=True, padx=20, pady=18)
+        ctk.CTkFrame(content_op, height=1, fg_color=th.BORDE).pack(fill="x", pady=(0, 8))
+        content_info = ctk.CTkFrame(content_op, fg_color="transparent")
+        content_info.pack(fill="x")
 
         ctk.CTkLabel(
             content_info,
             text="Almacenamiento",
-            text_color=th.TEXTO_SECUNDARIO,
-            font=(th.FUENTE, th.TAM_NOTA, "bold"),
+            text_color=th.TEXTO,
+            font=(th.FUENTE, th.TAM_BODY, "bold"),
         ).pack(anchor="w", pady=(0, 8))
 
         self.lbl_db_path = ctk.CTkLabel(
@@ -119,27 +107,39 @@ class PantallaAjustes(ctk.CTkFrame):
             anchor="w",
         )
         self.lbl_stats.pack(anchor="w")
+        mantenimiento = BarraAdaptable(content_info)
+        mantenimiento.pack(fill="x", pady=(6, 0))
+        abrir = BotonSecundario(mantenimiento, "Abrir datos locales", lambda: abrir_local(Config().base),
+                                image=icono("boveda", th.TEXTO, 16))
+        self.btn_vaciar = BotonSecundario(mantenimiento, "Vaciar catálogo…", self._confirmar_limpieza,
+                                          image=icono("papelera", th.ROJO, 16))
+        self.btn_vaciar.configure(text_color=th.ROJO, hover_color=th.ROJO_FONDO)
+        for boton in (abrir, self.btn_vaciar):
+            mantenimiento.agregar(boton)
+            self.botones.append(boton)
 
         card_respaldo = PanelCard(contenedor)
-        card_respaldo.pack(fill='x', pady=(0, 16))
+        card_respaldo.pack(fill='x', pady=(0, 10))
         contenido = ctk.CTkFrame(card_respaldo, fg_color='transparent')
-        contenido.pack(fill='x', padx=20, pady=18)
+        contenido.pack(fill='x', padx=16, pady=12)
         ctk.CTkLabel(contenido, text='Respaldos y sesión local', font=(th.FUENTE, th.TAM_BODY, 'bold')).pack(anchor='w')
-        ctk.CTkLabel(contenido, text='Clientes, catálogo, XML, solicitudes SAT, preferencias y última sesión se conservan en este equipo.\nLos respaldos incluyen los XML importados desde carpetas externas que sigan disponibles.', wraplength=690, justify='left').pack(anchor='w', pady=8)
+        ctk.CTkLabel(contenido, text='Clientes, catálogo, XML, solicitudes SAT, preferencias y última sesión se conservan en este equipo.\nLos respaldos incluyen los XML importados desde carpetas externas que sigan disponibles.', wraplength=690, justify='left').pack(anchor='w', pady=(2, 4))
         self.respaldo_al_cerrar = tk.BooleanVar(value=estado_local.cargar().get('respaldo_al_cerrar', True))
-        ctk.CTkCheckBox(contenido, text='Respaldar al cerrar · conservar los últimos 10', variable=self.respaldo_al_cerrar, command=lambda: estado_local.guardar({'respaldo_al_cerrar': self.respaldo_al_cerrar.get()})).pack(anchor='w', pady=8)
+        ctk.CTkCheckBox(contenido, text='Respaldar al cerrar · conservar los últimos 10', variable=self.respaldo_al_cerrar, command=lambda: estado_local.guardar({'respaldo_al_cerrar': self.respaldo_al_cerrar.get()})).pack(anchor='w', pady=(2, 4))
         acciones = BarraAdaptable(contenido)
         acciones.pack(fill='x', pady=(8, 0))
-        for texto, comando in [('Crear respaldo…', self._crear_respaldo), ('Restaurar respaldo…', self._restaurar_respaldo), ('Abrir datos locales', lambda: abrir_local(Config().base))]:
-            boton = BotonSecundario(acciones, texto, comando)
+        crear = BotonPrimario(acciones, "Crear respaldo…", self._crear_respaldo,
+                              image=icono("guardar", "#FFFFFF", 16))
+        restaurar = BotonSecundario(acciones, "Restaurar respaldo…", self._restaurar_respaldo,
+                                    image=icono("recuperar", th.TEXTO, 16))
+        for boton in (crear, restaurar):
             acciones.agregar(boton)
             self.botones.append(boton)
-        self.botones.append(self.btn_vaciar)
 
         card_descargas = PanelCard(contenedor)
-        card_descargas.pack(fill="x", pady=(0, 16))
+        card_descargas.pack(fill="x", pady=(0, 10))
         contenido_sat = ctk.CTkFrame(card_descargas, fg_color="transparent")
-        contenido_sat.pack(fill="x", padx=20, pady=18)
+        contenido_sat.pack(fill="x", padx=16, pady=12)
         ctk.CTkLabel(contenido_sat, text="Destino de descargas SAT", font=(th.FUENTE, th.TAM_BODY, "bold")).pack(anchor="w")
         self._modos_sat = {"Organizar XML e importar al visor": "organizado", "Conservar ZIP sin extraer": "zip"}
         self._modo_sat = tk.StringVar()
@@ -151,25 +151,29 @@ class PantallaAjustes(ctk.CTkFrame):
         self._lbl_modo_sat = ctk.CTkLabel(contenido_sat, text="", wraplength=650, justify="left", anchor="w", text_color=th.TEXTO_SECUNDARIO)
         self._lbl_modo_sat.pack(fill="x", pady=(0, 8))
         ctk.CTkLabel(contenido_sat, text="Carpeta destino", text_color=th.TEXTO).pack(anchor="w")
-        ctk.CTkEntry(contenido_sat, textvariable=self._carpeta_sat).pack(fill="x", pady=8)
-        for texto, comando in (("Elegir carpeta…", self._elegir_carpeta_sat), ("Guardar destino y modo", self._guardar_destino_sat)):
-            boton = BotonSecundario(contenido_sat, texto, comando)
-            boton.pack(anchor="w", pady=(0, 8))
-            self.botones.append(boton)
+        ruta = ctk.CTkFrame(contenido_sat, fg_color="transparent")
+        ruta.pack(fill="x", pady=(2, 8))
+        ruta.columnconfigure(0, weight=1)
+        ctk.CTkEntry(ruta, textvariable=self._carpeta_sat).grid(row=0, column=0, sticky="ew")
+        elegir = BotonSecundario(ruta, "Elegir carpeta…", self._elegir_carpeta_sat,
+                                 image=icono("boveda", th.TEXTO, 16))
+        elegir.grid(row=0, column=1, padx=(8, 0))
+        guardar = BotonPrimario(contenido_sat, "Guardar destino y modo", self._guardar_destino_sat,
+                                image=icono("guardar", "#FFFFFF", 16))
+        guardar.pack(anchor="w")
+        self.botones.extend((elegir, guardar))
         self._estado_destino_sat = ctk.CTkLabel(contenido_sat, text="", wraplength=650, justify="left", anchor="w", text_color=th.TEXTO_SECUNDARIO)
-        self._estado_destino_sat.pack(fill="x")
         self._cargar_destino_sat()
         self._periodicidad_sat = ConfiguracionPeriodicaSAT(contenedor, app)
-        self._periodicidad_sat.pack(fill="x", pady=(0, 16))
+        self._periodicidad_sat.pack(fill="x", pady=(0, 10))
         self.botones.extend(self._periodicidad_sat.botones)
         self._monitoreo = ConfiguracionMonitoreo(contenedor)
-        self._monitoreo.pack(fill="x", pady=(0, 16))
+        self._monitoreo.pack(fill="x", pady=(0, 10))
         self.botones.extend(self._monitoreo.botones)
         for panel in (content_op, content_info, contenido, contenido_sat):
             for widget in panel.winfo_children():
                 if isinstance(widget, ctk.CTkLabel):
                     texto_adaptable(widget, panel, margen=8)
-        self.chk_limpiar.configure(text="Sustituir el catálogo al leer nuevas carpetas")
 
         # Notificador de estado (sin espacio reservado hasta el primer uso)
         self.resumen = ResumenOperacion(contenedor)
@@ -256,6 +260,7 @@ class PantallaAjustes(ctk.CTkFrame):
             messagebox.showerror("Destino SAT", f"No se pudo guardar el destino: {exc}", parent=self)
             return
         self._cargar_destino_sat()
+        self._estado_destino_sat.pack(fill="x", pady=(6, 0))
         self._estado_destino_sat.configure(text="Guardado. Se aplica a próximas recuperaciones. Los archivos anteriores no se mueven; el historial SAT se conserva.")
 
     def actualizar_stats(self) -> None:

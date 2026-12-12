@@ -11,7 +11,10 @@ ANCHO_SIDEBAR = 240
 ANCHO_SIDEBAR_COMPACTO = 140
 
 # Ventana estrecha -> sidebar compacto + selector REP en ComboBox.
-UMBRAL_ANCHO_COMPACTO = 1100
+# A 1366 px físicos, incluso al 100 %, la barra lateral de 240 px deja
+# demasiado poco ancho para la tabla y las acciones. El umbral también cubre
+# Windows con escalado personalizado cuando Tk informa píxeles físicos.
+UMBRAL_ANCHO_COMPACTO = 1400
 # Poca altura -> ocultar registro y colapsar totales para dar sitio a la tabla.
 UMBRAL_ALTURA_COMPACTA = 800
 

@@ -27,6 +27,7 @@ class VisorPDF(ctk.CTkToplevel):
         self._ajuste_after = None
         self._ancho_preview = 710
         self._zoom = 1.0
+        self._modo_ajuste = 'pagina'
         self._cerrado = False
         self._temporales = tempfile.TemporaryDirectory(prefix='conxml-visor-')
         self.protocol('WM_DELETE_WINDOW', self._cerrar)
@@ -45,6 +46,7 @@ class VisorPDF(ctk.CTkToplevel):
         zoom.agregar(ctk.CTkButton(zoom, text='+', width=40, command=lambda: self._cambiar_zoom(.25)))
         self.indice_zoom = ctk.CTkLabel(zoom, text='100%', width=60)
         zoom.agregar(self.indice_zoom)
+        zoom.agregar(ctk.CTkButton(zoom, text='Ajustar página', width=120, command=self._ajustar_pagina))
         zoom.agregar(ctk.CTkButton(zoom, text='Ajustar ancho', width=120, command=self._ajustar_ancho))
         self.scroll = ctk.CTkFrame(self)
         self.scroll.pack(fill='both', expand=True, padx=12, pady=(0, 12))
@@ -65,6 +67,9 @@ class VisorPDF(ctk.CTkToplevel):
             widget.bind('<Shift-MouseWheel>', lambda e: self._rueda(e, horizontal=True))
             widget.bind('<Button-4>', lambda e: self.canvas.yview_scroll(-3, 'units'))
             widget.bind('<Button-5>', lambda e: self.canvas.yview_scroll(3, 'units'))
+        # Resolver la geometría antes del primer render, también al volver a abrir.
+        self.update_idletasks()
+        self._calcular_ajuste()
         self._mostrar()
         self.after(100, self.lift)
 
@@ -87,10 +92,9 @@ class VisorPDF(ctk.CTkToplevel):
         finally:
             page.close()
         self.indice.configure(text=f'Página {self.pagina + 1} de {len(self.doc)}')
-        self.indice_zoom.configure(text=f'{self._zoom:.0%}')
+        self.indice_zoom.configure(text=f'{self._ancho_preview * self._zoom / ancho_pagina:.0%}')
         self.anterior.configure(state='normal' if self.pagina else 'disabled')
         self.siguiente.configure(state='normal' if self.pagina + 1 < len(self.doc) else 'disabled')
-        self.update_idletasks()
         izquierda = max(8, (self.canvas.winfo_width() - ancho) // 2)
         self.canvas.coords(self._imagen_id, izquierda, 8)
         self.canvas.configure(scrollregion=(0, 0, max(self.canvas.winfo_width(), ancho + 16), alto + 16))
@@ -98,24 +102,47 @@ class VisorPDF(ctk.CTkToplevel):
         self.canvas.yview_moveto(0)
 
     def _ajustar(self, event):
-        ancho = max(300, math.floor((event.width - 24) / ctk.ScalingTracker.get_widget_scaling(self)))
-        if ancho == self._ancho_preview or self._cerrado:
+        if self._cerrado or self._modo_ajuste == 'manual':
             return
-        self._ancho_preview = ancho
         if self._ajuste_after:
             self.after_cancel(self._ajuste_after)
         self._ajuste_after = self.after(150, self._redibujar)
 
     def _redibujar(self):
         self._ajuste_after = None
+        self._calcular_ajuste()
         self._mostrar()
 
+    def _calcular_ajuste(self):
+        if self._modo_ajuste == 'manual':
+            return
+        escala = ctk.ScalingTracker.get_widget_scaling(self)
+        ancho = max(1, (self.canvas.winfo_width() - 24) / escala)
+        if self._modo_ajuste == 'pagina':
+            page = self.doc[self.pagina]
+            try:
+                ancho_pagina, alto_pagina = page.get_size()
+            finally:
+                page.close()
+            alto = max(1, (self.canvas.winfo_height() - 24) / escala)
+            ancho = min(ancho, alto * ancho_pagina / alto_pagina)
+        self._ancho_preview = max(1, math.floor(ancho))
+
     def _cambiar_zoom(self, paso):
+        self._modo_ajuste = 'manual'
         self._zoom = min(3.0, max(.5, self._zoom + paso))
         self._mostrar()
 
     def _ajustar_ancho(self):
+        self._modo_ajuste = 'ancho'
         self._zoom = 1.0
+        self._calcular_ajuste()
+        self._mostrar()
+
+    def _ajustar_pagina(self):
+        self._modo_ajuste = 'pagina'
+        self._zoom = 1.0
+        self._calcular_ajuste()
         self._mostrar()
 
     def _rueda(self, event, horizontal=False):
@@ -127,6 +154,7 @@ class VisorPDF(ctk.CTkToplevel):
 
     def _mover(self, paso):
         self.pagina = min(len(self.doc) - 1, max(0, self.pagina + paso))
+        self._calcular_ajuste()
         self._mostrar()
 
     def _guardar(self):

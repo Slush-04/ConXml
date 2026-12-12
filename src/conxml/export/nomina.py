@@ -52,10 +52,11 @@ def exportar_nomina(
     catalogo: Catalogo,
     destino: str | Path,
     cliente: str | None = None,
+    seleccion_boveda: bool = False,
 ) -> Path:
     """Genera un Excel con los recibos de Nómina del catálogo."""
     destino = Path(destino)
-    filas = list(catalogo.consulta(cliente=cliente, tipo="N"))
+    filas = list(catalogo.consulta(cliente=cliente, tipo="N", seleccion_boveda=seleccion_boveda))
 
     wb = Workbook()
     ws = wb.active

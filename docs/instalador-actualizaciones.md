@@ -27,13 +27,17 @@ Repositorio público verificado: `Slush-04/ConXml`, rama `main`.
 `workflow_dispatch`, pero solo deja los resultados como artefacto privado de Actions.
 No publica una Release. El Administrador descarga y prueba ese Setup; una acción
 separada inicia `.github/workflows/windows-publish.yml` con la versión y el ID del
-build que se aprobó. Subir código a `main` tampoco publica una versión.
+build que se aprobó, las notas y las firmas públicas `signatures_json` generadas
+localmente. El proceso completo está en [Firma de actualizaciones](firma-actualizaciones.md).
+Subir código a `main` tampoco publica una versión.
 
 El workflow de compilación sincroniza `__version__`, pyproject y bundle en su
 checkout temporal, ejecuta las pruebas y compila ambos ejecutables, el instalador
 y el ZIP de actualización. No hace commits ni crea Releases. La publicación valida
 que el run elegido haya sido exitoso en `main`, comprueba ambos SHA-256 y solo
-entonces crea y publica `vX.Y.Z`. Una versión publicada nunca se sobrescribe:
+entonces valida las firmas Ed25519 del editor y crea y publica `vX.Y.Z`.
+La clave privada de publicación permanece en el llavero local; no se entrega a CI.
+Una versión publicada nunca se sobrescribe:
 genera una versión superior. Mantén los componentes numéricos por debajo de 65536
 para el recurso de versión de Windows.
 
@@ -47,7 +51,8 @@ ConXml no contiene credenciales y descarga artefactos de Releases públicas.
 
 La app consulta al abrir la ventana principal y cada seis horas; **↻** permite
 reintentar. Cuando hay una versión numéricamente mayor, estable, publicada,
-con instalador x64 del nombre esperado, tamaño válido y digest SHA-256, aparece
+con artefacto x64 del nombre esperado, tamaño válido, digest SHA-256 y firma
+Ed25519 válida, aparece
 **⬇**. El texto al pasar el cursor y el registro indican la versión. No se anuncian
 commits ni artefactos incompletos. Sin red conserva la sesión y permite reintentar.
 
@@ -83,12 +88,12 @@ generado por la versión defectuosa. Instalar sobre la misma carpeta, con ConXml
 cerrado, conserva el directorio de datos; no hace falta desinstalar.
 
 La API y todas las redirecciones usan HTTPS y orígenes GitHub permitidos; el
-instalador debe pertenecer a la versión y repositorio fijados. SHA-256 verifica
-integridad contra el digest recibido por HTTPS, **no es una firma independiente**.
-Si la cuenta del repositorio o el workflow se compromete, un atacante podría
-publicar instalador y digest. Esta entrega no incluye Authenticode ni una clave
-de firma; Windows puede mostrar el editor como desconocido. Una firma de editor
-requiere certificado y custodia de secretos en CI, nunca en el código.
+instalador debe pertenecer a la versión y repositorio fijados. La firma Ed25519
+independiente autentica sus metadatos y SHA-256 con la clave pública incorporada.
+Un cambio de archivo y digest en GitHub no basta para superar esa comprobación.
+Esta entrega no incluye Authenticode; Windows puede mostrar el editor como
+desconocido. La firma reconocida por Windows es una opción distinta que requiere
+certificado o servicio de firma.
 
 ## Compilar localmente en Windows
 

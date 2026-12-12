@@ -32,6 +32,33 @@ ya no se vuelve a descargar.
 
 ## Elegir dónde y cómo guardar
 
+### Recuperar pagos emitidos después del mes cobrado
+
+La solicitud del SAT usa la fecha de **emisión** del CFDI, no `Pago:FechaPago`.
+Para pagos de noviembre emitidos en diciembre:
+
+1. Indica Desde **01/11/2026** y Hasta **30/11/2026**.
+2. Activa **Buscar REP emitidos después del periodo**.
+3. En **Emitidos hasta**, indica la fecha hasta la cual quieres revisar emisiones,
+   por ejemplo **10/12/2026**. La opción solicita exclusivamente CFDI de tipo P.
+4. Solicita y recupera los paquetes. El historial muestra el rango de emisión
+   enviado al SAT: en este ejemplo, **01/11/2026 a 10/12/2026**.
+5. En Bóveda elige **Periodo por → Fecha de pago (REP)**, año **2026**, mes
+   **11-Nov**, y pulsa **Cargar selección**.
+
+En Conciliación de pagos, el filtro **Fecha** también usa FechaPago en todas
+las vistas y en el Excel. Las fechas de emisión y timbrado se conservan como
+datos del XML. Un REP con pagos de varios meses solo aporta los pagos del
+periodo elegido al reporte y sus totales.
+
+La ampliación es una búsqueda hasta una fecha explícita, no una garantía de
+que ya se hayan emitido todos los REP del mes. Si se emiten después, hay que
+recuperar ese rango adicional y volver a cargar la selección.
+
+Fuente: [SAT, parámetros FechaInicial y FechaFinal del servicio de solicitudes](https://wwwmat.sat.gob.mx/cs/Satellite?blobcol=urldata&blobkey=id&blobtable=MungoBlobs&blobwhere=1461175195160&ssbinary=true).
+
+## Destino de los paquetes
+
 En **Configuración y Ajustes → Destino de descargas SAT**:
 
 1. Elegir **Organizar XML e importar al visor** o **Conservar ZIP sin extraer**.

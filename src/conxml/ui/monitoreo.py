@@ -14,14 +14,15 @@ class ConfiguracionMonitoreo(PanelCard):
     def __init__(self, parent):
         super().__init__(parent)
         content = ctk.CTkFrame(self, fg_color="transparent")
-        content.pack(fill="x", padx=20, pady=18)
+        content.pack(fill="x", padx=16, pady=12)
         ctk.CTkLabel(content, text="Monitoreo de equipos", font=(th.FUENTE, th.TAM_BODY, "bold")).pack(anchor="w")
         description = ctk.CTkLabel(content, text="Comparte con tu administrador la versión de ConXml, el sistema operativo y si la aplicación sigue abierta. Mientras su servidor esté encendido, también podrás recibir mensajes y bloqueos o desbloqueos del acceso a ConXml. El último bloqueo recibido se conserva al desconectar. No envía XML, RFC, contraseñas ni datos fiscales.",
-                                  wraplength=690, justify="left")
-        description.pack(fill="x", pady=8)
+                                  wraplength=690, justify="left", anchor="w", text_color=th.TEXTO_SECUNDARIO)
+        description.pack(fill="x", pady=(2, 6))
         texto_adaptable(description, content, margen=8)
         self.status = ctk.CTkLabel(content, text="", wraplength=690, justify="left", anchor="w")
         self.status.pack(fill="x", pady=(0, 8))
+        texto_adaptable(self.status, content, margen=8)
         self.toggle = ctk.CTkCheckBox(content, text="Compartir el estado técnico de esta instalación", command=self._toggle)
         self.toggle.pack(anchor="w", pady=(0, 10))
         button = BotonSecundario(content, "Importar configuración del administrador…", self._import)

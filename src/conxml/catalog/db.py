@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from conxml.cfdi.models import Comprobante
 from conxml.cfdi.pagos import Pago
@@ -62,6 +65,18 @@ CREATE TABLE IF NOT EXISTS comprobantes_clientes (
 );
 CREATE INDEX IF NOT EXISTS idx_comprobantes_clientes_cliente ON comprobantes_clientes(cliente);
 
+CREATE TABLE IF NOT EXISTS seleccion_boveda (
+    cliente TEXT NOT NULL,
+    uuid TEXT NOT NULL,
+    PRIMARY KEY (cliente, uuid)
+);
+
+CREATE TABLE IF NOT EXISTS seleccion_boveda_periodo_pago (
+    cliente TEXT PRIMARY KEY,
+    anio TEXT NOT NULL,
+    mes TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS clientes (
     clave TEXT PRIMARY KEY,
     nombre TEXT NOT NULL,
@@ -97,6 +112,11 @@ CREATE TABLE IF NOT EXISTS doctos_relacionados (
     serie TEXT,
     folio TEXT
 );
+
+CREATE INDEX IF NOT EXISTS idx_comprobantes_fecha_uuid ON comprobantes(fecha, uuid);
+CREATE INDEX IF NOT EXISTS idx_pagos_comprobante ON pagos(comprobante_uuid);
+CREATE INDEX IF NOT EXISTS idx_doctos_pago_parcialidad ON doctos_relacionados(pago_id, num_parcialidad);
+CREATE INDEX IF NOT EXISTS idx_doctos_uuid_pago ON doctos_relacionados(uuid_doc, pago_id);
 
 CREATE TABLE IF NOT EXISTS errores (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -136,7 +156,25 @@ CREATE TABLE IF NOT EXISTS sat_ejecuciones_periodicas (
 CREATE TABLE IF NOT EXISTS sat_solicitudes_periodicas (
     id_sat TEXT PRIMARY KEY
 );
+
+CREATE TABLE IF NOT EXISTS catalogo_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    identidad TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0
+);
 """
+
+_VERSION_ESQUEMA = 1
+_TABLAS_REVISION = (
+    'comprobantes', 'comprobantes_clientes', 'seleccion_boveda',
+    'seleccion_boveda_periodo_pago', 'clientes', 'pagos',
+    'doctos_relacionados', 'solicitudes_descarga',
+)
+_OBJETOS_ESQUEMA = {
+    (tipo.lower(), nombre) for tipo, nombre in
+    re.findall(r'CREATE (TABLE|INDEX) IF NOT EXISTS (\w+)', SCHEMA)
+} | {('trigger', f'conxml_revision_{tabla}_{accion.lower()}')
+     for tabla in _TABLAS_REVISION for accion in ('INSERT', 'UPDATE', 'DELETE')}
 
 _COLUMNAS = (
     "uuid, cliente, ruta, version, serie, folio, fecha, tipo_comprobante, moneda, "
@@ -147,6 +185,10 @@ _COLUMNAS = (
     "no_certificado_emisor, conceptos, complementos, emisor_regimen_fiscal, fecha_timbrado, "
     "traslados_json, retenciones_json, estatus, estatus_fecha, es_cancelable, "
     "estatus_cancelacion"
+)
+_INSERT_COMPROBANTE = (
+    f"INSERT OR IGNORE INTO comprobantes ({_COLUMNAS}) VALUES ("
+    + ', '.join('?' for _ in _COLUMNAS.split(', ')) + ')'
 )
 
 _NUEVAS_COLUMNAS = [
@@ -173,6 +215,17 @@ def _dec(valor: Decimal | None) -> str | None:
     return str(valor) if valor is not None else None
 
 
+def _identidad_archivo(ruta: Path):
+    try:
+        stat = ruta.stat()
+    except OSError:
+        return None
+    nacimiento = getattr(stat, 'st_birthtime_ns', None)
+    if nacimiento is None:
+        nacimiento = int(stat.st_birthtime * 1_000_000_000) if hasattr(stat, 'st_birthtime') else stat.st_ctime_ns
+    return stat.st_dev, stat.st_ino, nacimiento
+
+
 _TABLAS = frozenset({"comprobantes", "clientes", "pagos", "doctos_relacionados", "errores", "solicitudes_descarga"})
 
 
@@ -192,17 +245,90 @@ def _json(objetos: list[Any]) -> str | None:
 class Catalogo:
     """Conexión al repositorio SQLite con operaciones del catálogo."""
 
-    def __init__(self, ruta: Path) -> None:
+    def __init__(self, ruta: Path, *, solo_lectura: bool = False, cancelado=None) -> None:
         self.ruta = ruta
+        self._archivo = _identidad_archivo(ruta)
+        self._profundidad_transaccion = 0
+        self._numero_savepoint = 0
+        self._clientes_lote: set[str] = set()
+        if solo_lectura:
+            self.conn = sqlite3.connect(f"{ruta.resolve().as_uri()}?mode=ro", uri=True)
+            self.conn.execute("PRAGMA busy_timeout=1000")
+            if cancelado is not None:
+                self.conn.set_progress_handler(lambda: int(cancelado.is_set()), 1000)
+            return
         ruta.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(ruta))
         try:
-            self.conn.execute("PRAGMA journal_mode=WAL")
-        except sqlite3.OperationalError:
-            pass  # sistema de archivos sin soporte WAL; se sigue con el modo por defecto
-        self.conn.execute("PRAGMA busy_timeout=10000")
-        self.conn.executescript(SCHEMA)
-        self._migrar_esquema()
+            self.conn.execute("PRAGMA busy_timeout=10000")
+            try:
+                self.conn.execute("PRAGMA journal_mode=WAL")
+            except sqlite3.OperationalError:
+                pass  # Se conserva el modo disponible en el sistema de archivos.
+            self._inicializar_esquema()
+            actual = _identidad_archivo(ruta)
+            if self._archivo is None or (actual is not None and actual[:2] == self._archivo[:2]):
+                self._archivo = actual
+        except BaseException:
+            self.conn.close()
+            raise
+
+    def _estado_esquema(self):
+        version = self.conn.execute('PRAGMA user_version').fetchone()[0]
+        objetos = {tuple(fila) for fila in self.conn.execute(
+            "SELECT type,name FROM sqlite_master WHERE type IN ('table','index','trigger')"
+        )}
+        faltantes = _OBJETOS_ESQUEMA - objetos
+        completo = not faltantes and self.conn.execute('SELECT 1 FROM catalogo_meta WHERE id=1').fetchone() is not None
+        return version, faltantes, completo
+
+    def _inicializar_esquema(self):
+        version, _, completo = self._estado_esquema()
+        if version >= _VERSION_ESQUEMA and completo:
+            return
+        # Versionar y reparar dentro de una sola transacción, incluida la marca.
+        # El segundo chequeo evita migrar dos veces al abrir desde varios hilos.
+        self.conn.execute('BEGIN IMMEDIATE')
+        try:
+            version, faltantes, completo = self._estado_esquema()
+            if version < _VERSION_ESQUEMA or not completo:
+                for sentencia in SCHEMA.split(';'):
+                    if sentencia.strip():
+                        self.conn.execute(sentencia)
+                if version < _VERSION_ESQUEMA or any(
+                    ('table', tabla) in faltantes for tabla in ('comprobantes', 'clientes', 'comprobantes_clientes')
+                ):
+                    self._migrar_esquema()
+                self.conn.execute('INSERT OR IGNORE INTO catalogo_meta(id,identidad) VALUES (1,?)', (uuid4().hex,))
+                for tabla in _TABLAS_REVISION:
+                    for accion in ('INSERT', 'UPDATE', 'DELETE'):
+                        nombre = f'conxml_revision_{tabla}_{accion.lower()}'
+                        self.conn.execute(
+                            f'CREATE TRIGGER IF NOT EXISTS {nombre} AFTER {accion} ON {tabla} '
+                            'BEGIN UPDATE catalogo_meta SET revision=revision+1 WHERE id=1; END'
+                        )
+                # También invalida resultados anteriores si se reparó una tabla
+                # o un disparador: su reconstrucción puede recuperar asociaciones.
+                self.conn.execute('UPDATE catalogo_meta SET revision=revision+1 WHERE id=1')
+                if version < _VERSION_ESQUEMA:
+                    self.conn.execute(f'PRAGMA user_version={_VERSION_ESQUEMA}')
+            self.commit()
+        except BaseException:
+            self.conn.rollback()
+            raise
+
+    def revision_datos(self):
+        """Identifica el contenido confirmado y la generación física del catálogo."""
+        try:
+            fila = self.conn.execute('SELECT identidad,revision FROM catalogo_meta WHERE id=1').fetchone()
+        except (sqlite3.OperationalError, OSError):
+            return None  # Un catálogo antiguo todavía puede leerse sin reutilizar totales.
+        if fila is None:
+            return None
+        archivo = _identidad_archivo(self.ruta)
+        if self._archivo is None or archivo != self._archivo:
+            return None  # La ruta fue sustituida mientras esta conexión seguía abierta.
+        return archivo, fila[0], fila[1]
 
     def _migrar_esquema(self) -> None:
         """Migraciones idempotentes para BD ya creadas con un esquema anterior."""
@@ -213,8 +339,6 @@ class Catalogo:
         faltantes = [(nombre, tipo) for nombre, tipo in _NUEVAS_COLUMNAS if nombre not in columnas]
         for nombre, tipo in faltantes:
             self.conn.execute(f"ALTER TABLE comprobantes ADD COLUMN {nombre} {tipo}")
-        if faltantes:
-            self.conn.commit()
         columnas_sat = {
             fila[1] for fila in self.conn.execute("PRAGMA table_info(solicitudes_descarga)")
         }
@@ -223,7 +347,6 @@ class Catalogo:
                 "ALTER TABLE solicitudes_descarga ADD COLUMN "
                 "paquetes_recuperados_json TEXT NOT NULL DEFAULT '[]'"
             )
-            self.conn.commit()
         # Versiones anteriores guardaban el cliente como texto libre. Crear
         # sus registros permite editarlos desde la nueva pantalla inicial.
         ahora = datetime.now().isoformat(timespec="seconds")
@@ -237,7 +360,44 @@ class Catalogo:
             "INSERT OR IGNORE INTO comprobantes_clientes (uuid, cliente) "
             "SELECT uuid, cliente FROM comprobantes"
         )
-        self.conn.commit()
+
+    @contextmanager
+    def lote_importacion(self):
+        """Agrupa escrituras; cada XML conserva su propio punto de recuperación."""
+        with self._transaccion():
+            yield
+
+    @contextmanager
+    def _transaccion(self):
+        exterior = self._profundidad_transaccion == 0
+        if exterior and not self.conn.in_transaction:
+            self.conn.execute('BEGIN')
+        self._numero_savepoint += 1
+        nombre = f'conxml_{self._numero_savepoint}'
+        self.conn.execute(f'SAVEPOINT {nombre}')
+        self._profundidad_transaccion += 1
+        try:
+            yield
+            self.conn.execute(f'RELEASE SAVEPOINT {nombre}')
+            if exterior:
+                self.conn.commit()
+        except BaseException:
+            self._clientes_lote.clear()
+            if self.conn.in_transaction:
+                try:
+                    self.conn.execute(f'ROLLBACK TO SAVEPOINT {nombre}')
+                    self.conn.execute(f'RELEASE SAVEPOINT {nombre}')
+                except sqlite3.Error:
+                    # Sin un savepoint válido no se puede garantizar que el XML
+                    # haya quedado aislado. Se invalida todo el lote pendiente.
+                    self.conn.rollback()
+                if exterior:
+                    self.conn.rollback()
+            raise
+        finally:
+            self._profundidad_transaccion -= 1
+            if exterior:
+                self._clientes_lote.clear()
 
     def crear_cliente(self, clave: str, nombre: str, rfc: str = "") -> str:
         """Crea un cliente y devuelve su clave estable."""
@@ -253,9 +413,10 @@ class Catalogo:
                 "VALUES (?, ?, ?, ?, ?)",
                 (clave, nombre, rfc, ahora, ahora),
             )
-            self.conn.commit()
+            self.commit()
         except sqlite3.IntegrityError as exc:
-            self.conn.rollback()
+            if not self._profundidad_transaccion:
+                self.conn.rollback()
             raise ValueError(f"Ya existe el cliente '{clave}'") from exc
         return clave
 
@@ -271,7 +432,7 @@ class Catalogo:
         )
         if cur.rowcount == 0:
             raise ValueError(f"No existe el cliente '{clave}'")
-        self.conn.commit()
+        self.commit()
 
     def clientes_detalle(self) -> list[sqlite3.Row]:
         self.conn.row_factory = sqlite3.Row
@@ -287,8 +448,12 @@ class Catalogo:
 
     def asegurar_cliente(self, clave: str, nombre: str | None = None, rfc: str = "") -> str:
         """Registra una clave heredada si aún no existe."""
+        if self._profundidad_transaccion and clave in self._clientes_lote:
+            return clave
         if self.obtener_cliente(clave) is None:
             self.crear_cliente(clave, (nombre or clave), rfc)
+        if self._profundidad_transaccion:
+            self._clientes_lote.add(clave)
         return clave
 
     def guardar_solicitud_descarga(
@@ -316,7 +481,7 @@ class Catalogo:
              json.dumps(paquetes or [], ensure_ascii=False), int(bool(recuperado)), ahora, ahora,
              None if recuperado is None else int(bool(recuperado))),
         )
-        self.conn.commit()
+        self.commit()
 
     def solicitudes_descarga_cliente(self, cliente: str) -> list[sqlite3.Row]:
         self.conn.row_factory = sqlite3.Row
@@ -361,14 +526,14 @@ class Catalogo:
                 "actualizada_en = ? WHERE id_sat = ?",
                 (json.dumps(recuperados), datetime.now().isoformat(timespec="seconds"), id_sat),
             )
-            self.conn.commit()
+            self.commit()
 
     def registrar_error_solicitud(self, id_sat: str, mensaje: str) -> None:
         self.conn.execute(
             "UPDATE solicitudes_descarga SET mensaje = ?, actualizada_en = ? WHERE id_sat = ?",
             (mensaje, datetime.now().isoformat(timespec="seconds"), id_sat),
         )
-        self.conn.commit()
+        self.commit()
 
     def __enter__(self) -> "Catalogo":
         return self
@@ -388,12 +553,10 @@ class Catalogo:
         cliente, o 'skipped' si ya estaba vinculado.
         """
         cliente = cliente.strip()
-        self.asegurar_cliente(cliente)
-        columnas = _COLUMNAS.split(", ")
-        try:
+        with self._transaccion():
+            self.asegurar_cliente(cliente)
             cur = self.conn.execute(
-                f"INSERT OR IGNORE INTO comprobantes ({_COLUMNAS}) "
-                f"VALUES ({', '.join('?' for _ in columnas)})",
+                _INSERT_COMPROBANTE,
                 (
                     comprobante.uuid,
                     cliente,
@@ -449,11 +612,8 @@ class Catalogo:
                 return "associated" if asociado else "skipped"
             if comprobante.uuid and pagos:
                 self._insert_pagos(comprobante.uuid, pagos)
-            self.conn.commit()
+            self.commit()
             return "inserted"
-        except Exception:
-            self.conn.rollback()
-            raise
 
     def actualizar_metadatos(self, uuid: str, comprobante: Comprobante) -> None:
         """Completa los metadatos nuevos de un comprobante ya existente.
@@ -461,38 +621,30 @@ class Catalogo:
         Solo escribe los campos que aún están vacíos (backfill idempotente),
         sin tocar el estatus, que pertenece al caché de consulta SAT.
         """
+        valores = {
+            'lugar_expedicion': comprobante.lugar_expedicion,
+            'regimen_fiscal_receptor': comprobante.receptor_regimen_fiscal,
+            'domicilio_fiscal_receptor': comprobante.receptor_domicilio_fiscal,
+            'no_certificado_sat': comprobante.no_certificado_sat,
+            'no_certificado_emisor': comprobante.no_certificado_emisor,
+            'conceptos': ' | '.join(comprobante.conceptos) or None,
+            'complementos': ', '.join(comprobante.complementos) or None,
+            'relaciones': ', '.join(comprobante.relaciones) or None,
+            'emisor_regimen_fiscal': comprobante.emisor_regimen_fiscal,
+            'fecha_timbrado': comprobante.fecha_timbrado.isoformat() if comprobante.fecha_timbrado else None,
+            'traslados_json': _json(comprobante.traslados),
+            'retenciones_json': _json(comprobante.retenciones),
+        }
+        presentes = {columna: valor for columna, valor in valores.items() if valor is not None}
+        if not presentes:
+            return
+        asignaciones = ', '.join(f'{c}=COALESCE({c},?)' for c in presentes)
+        faltantes = ' OR '.join(f'{c} IS NULL' for c in presentes)
         self.conn.execute(
-            "UPDATE comprobantes SET "
-            "lugar_expedicion = COALESCE(lugar_expedicion, ?), "
-            "regimen_fiscal_receptor = COALESCE(regimen_fiscal_receptor, ?), "
-            "domicilio_fiscal_receptor = COALESCE(domicilio_fiscal_receptor, ?), "
-            "no_certificado_sat = COALESCE(no_certificado_sat, ?), "
-            "no_certificado_emisor = COALESCE(no_certificado_emisor, ?), "
-            "conceptos = COALESCE(conceptos, ?), "
-            "complementos = COALESCE(complementos, ?), "
-            "relaciones = COALESCE(relaciones, ?), "
-            "emisor_regimen_fiscal = COALESCE(emisor_regimen_fiscal, ?), "
-            "fecha_timbrado = COALESCE(fecha_timbrado, ?), "
-            "traslados_json = COALESCE(traslados_json, ?), "
-            "retenciones_json = COALESCE(retenciones_json, ?) "
-            "WHERE uuid = ?",
-            (
-                comprobante.lugar_expedicion,
-                comprobante.receptor_regimen_fiscal,
-                comprobante.receptor_domicilio_fiscal,
-                comprobante.no_certificado_sat,
-                comprobante.no_certificado_emisor,
-                " | ".join(comprobante.conceptos) or None,
-                ", ".join(comprobante.complementos) or None,
-                ", ".join(comprobante.relaciones) or None,
-                comprobante.emisor_regimen_fiscal,
-                comprobante.fecha_timbrado.isoformat() if comprobante.fecha_timbrado else None,
-                _json(comprobante.traslados),
-                _json(comprobante.retenciones),
-                uuid,
-            ),
+            f'UPDATE comprobantes SET {asignaciones} WHERE uuid=? AND ({faltantes})',
+            [*presentes.values(), uuid],
         )
-        self.conn.commit()
+        self.commit()
 
     def _completar_pagos_si_vacios(self, comprobante_uuid: str, pagos: list[Pago]) -> None:
         """Backfill idempotente: solo inserta pagos si la factura no tiene ninguno.
@@ -526,34 +678,34 @@ class Catalogo:
                 ),
             )
             pago_id = cur.lastrowid
-            for doc in pago.doctos_relacionados:
-                self.conn.execute(
-                    "INSERT INTO doctos_relacionados (pago_id, uuid_doc, moneda, num_parcialidad, "
-                    "imp_saldo_ant, imp_pagado, imp_saldo_insoluto, serie, folio) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        pago_id,
-                        doc.uuid,
-                        doc.moneda,
-                        doc.num_parcialidad,
-                        _dec(doc.imp_saldo_ant),
-                        _dec(doc.imp_pagado),
-                        _dec(doc.imp_saldo_insoluto),
-                        doc.serie,
-                        doc.folio,
-                    ),
-                )
+            self.conn.executemany(
+                "INSERT INTO doctos_relacionados (pago_id, uuid_doc, moneda, num_parcialidad, "
+                "imp_saldo_ant, imp_pagado, imp_saldo_insoluto, serie, folio) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ((
+                    pago_id,
+                    doc.uuid,
+                    doc.moneda,
+                    doc.num_parcialidad,
+                    _dec(doc.imp_saldo_ant),
+                    _dec(doc.imp_pagado),
+                    _dec(doc.imp_saldo_insoluto),
+                    doc.serie,
+                    doc.folio,
+                ) for doc in pago.doctos_relacionados),
+            )
 
     def registrar_error(self, ruta: str | Path, mensaje: str) -> None:
         self.conn.execute(
             "INSERT INTO errores (ruta, mensaje, fecha) VALUES (?, ?, ?)",
             (str(ruta), mensaje, datetime.now().isoformat(timespec="seconds")),
         )
-        self.conn.commit()
+        self.commit()
 
     def commit(self) -> None:
         """Confirma los cambios pendientes del lote actual."""
-        self.conn.commit()
+        if not self._profundidad_transaccion:
+            self.conn.commit()
 
     def asignar_estatus(
         self,
@@ -628,10 +780,24 @@ class Catalogo:
         serie: str | None = None,
         folio: str | None = None,
         tipos: tuple[str, ...] | None = None,
+        seleccion_boveda: bool = False,
+        desde_pago: str | None = None,
+        hasta_pago: str | None = None,
     ) -> Iterator[sqlite3.Row]:
         where, params = self._filtros_consulta(
             cliente, desde, hasta, tipo, sin_estatus, uuid, rfc, serie, folio, tipos
         )
+        if seleccion_boveda:
+            where += " AND EXISTS (SELECT 1 FROM seleccion_boveda s WHERE s.uuid = comprobantes.uuid AND s.cliente = ?)"
+            params.append(cliente)
+        if desde_pago is not None or hasta_pago is not None:
+            pagos_where, pagos_params = self._filtros_pagos(cliente, seleccion_boveda, desde_pago, hasta_pago)
+            where += (
+                " AND EXISTS (SELECT 1 FROM pagos p JOIN comprobantes c ON c.uuid = p.comprobante_uuid"
+                + pagos_where + " AND (p.comprobante_uuid = comprobantes.uuid OR EXISTS "
+                "(SELECT 1 FROM doctos_relacionados d WHERE d.pago_id = p.id AND d.uuid_doc = comprobantes.uuid)))"
+            )
+            params.extend(pagos_params)
         self.conn.row_factory = sqlite3.Row
         columnas = "*"
         if cliente is not None:
@@ -661,16 +827,78 @@ class Catalogo:
             "SELECT COUNT(*) FROM comprobantes" + where, params
         ).fetchone()[0]
 
-    def consultar_pagos(self, cliente: str | None = None) -> Iterator[sqlite3.Row]:
-        sql = "SELECT p.*, c.cliente AS cliente FROM pagos p JOIN comprobantes c ON p.comprobante_uuid = c.uuid WHERE 1=1"
+    def guardar_seleccion_boveda(self, cliente: str, uuids: list[str], *, periodo_pago: tuple[str, str] | None = None) -> None:
+        """Reemplaza los XML activos del cliente sin borrar su catálogo ni estatus."""
+        with self.conn:
+            self.conn.execute("DELETE FROM seleccion_boveda_periodo_pago WHERE cliente = ?", (cliente,))
+            if periodo_pago is not None:
+                self.conn.execute("INSERT INTO seleccion_boveda_periodo_pago VALUES (?, ?, ?)", (cliente, *periodo_pago))
+            self.conn.execute("DELETE FROM seleccion_boveda WHERE cliente = ?", (cliente,))
+            self.conn.executemany(
+                "INSERT INTO seleccion_boveda (cliente, uuid) "
+                "SELECT ?, ? WHERE EXISTS (SELECT 1 FROM comprobantes_clientes WHERE cliente = ? AND uuid = ?)",
+                [(cliente, uuid, cliente, uuid) for uuid in set(uuids)],
+            )
+
+    def _filtros_pagos(self, cliente: str | None, seleccion_boveda: bool,
+                       desde_pago: str | None = None, hasta_pago: str | None = None) -> tuple[str, list[Any]]:
+        where = " WHERE 1=1"
         params: list[Any] = []
         if cliente is not None:
-            sql = sql.replace("c.cliente AS cliente", "? AS cliente")
-            sql += " AND EXISTS (SELECT 1 FROM comprobantes_clientes cc WHERE cc.uuid = c.uuid AND cc.cliente = ?)"
-            params.extend([cliente, cliente])
-        sql += " ORDER BY p.fecha_pago"
+            where += " AND EXISTS (SELECT 1 FROM comprobantes_clientes cc WHERE cc.uuid = c.uuid AND cc.cliente = ?)"
+            params.append(cliente)
+        if seleccion_boveda:
+            where += " AND EXISTS (SELECT 1 FROM seleccion_boveda s WHERE s.uuid = c.uuid AND s.cliente = ?)"
+            params.append(cliente)
+            where += (
+                " AND NOT EXISTS (SELECT 1 FROM seleccion_boveda_periodo_pago sp WHERE sp.cliente = ? "
+                "AND (substr(p.fecha_pago, 1, 4) = '0001' OR (sp.anio != 'Todos' AND substr(p.fecha_pago, 1, 4) != sp.anio) "
+                "OR (sp.mes != 'Todos' AND substr(p.fecha_pago, 6, 2) != sp.mes)))"
+            )
+            params.append(cliente)
+        if desde_pago is not None:
+            where += " AND p.fecha_pago >= ?"
+            params.append(desde_pago)
+        if hasta_pago is not None:
+            where += " AND p.fecha_pago < date(?, '+1 day')"
+            params.append(hasta_pago)
+        return where, params
+
+    def consultar_pagos(self, cliente: str | None = None, *, seleccion_boveda: bool = False,
+                        desde_pago: str | None = None, hasta_pago: str | None = None) -> Iterator[sqlite3.Row]:
+        where, params = self._filtros_pagos(cliente, seleccion_boveda, desde_pago, hasta_pago)
+        columna_cliente = "c.cliente" if cliente is None else "?"
+        if cliente is not None:
+            params = [cliente, *params]
         self.conn.row_factory = sqlite3.Row
-        return self.conn.execute(sql, params)
+        return self.conn.execute(
+            f"SELECT p.*, {columna_cliente} AS cliente FROM pagos p "
+            "JOIN comprobantes c ON p.comprobante_uuid = c.uuid"
+            + where + " ORDER BY p.fecha_pago", params,
+        )
+
+    def consultar_doctos_agrupados(
+        self, cliente: str | None = None, *, seleccion_boveda: bool = False,
+        desde_pago: str | None = None, hasta_pago: str | None = None,
+    ) -> dict[int, list[sqlite3.Row]]:
+        """Lee los documentos de los pagos en una consulta, agrupados por pago.
+
+        Aplica el mismo alcance de cliente y selección que consultar_pagos.
+        Conserva el orden de parcialidades de consultar_doctos; los pagos sin
+        documentos no tienen entrada en el resultado.
+        """
+        where, params = self._filtros_pagos(cliente, seleccion_boveda, desde_pago, hasta_pago)
+        self.conn.row_factory = sqlite3.Row
+        filas = self.conn.execute(
+            "SELECT d.* FROM pagos p "
+            "JOIN comprobantes c ON p.comprobante_uuid = c.uuid "
+            "JOIN doctos_relacionados d ON d.pago_id = p.id"
+            + where + " ORDER BY p.fecha_pago, p.id, d.num_parcialidad, d.id", params,
+        )
+        agrupados: dict[int, list[sqlite3.Row]] = {}
+        for fila in filas:
+            agrupados.setdefault(fila["pago_id"], []).append(fila)
+        return agrupados
 
     def consultar_doctos(self, pago_id: int) -> list[sqlite3.Row]:
         self.conn.row_factory = sqlite3.Row
@@ -742,10 +970,12 @@ class Catalogo:
     def limpiar(self) -> None:
         """Vacía todas las tablas del catálogo para iniciar un nuevo lote limpio."""
         self.conn.executescript(
+            "DELETE FROM seleccion_boveda; "
+            "DELETE FROM seleccion_boveda_periodo_pago; "
             "DELETE FROM doctos_relacionados; "
             "DELETE FROM pagos; "
             "DELETE FROM comprobantes_clientes; "
             "DELETE FROM comprobantes; "
             "DELETE FROM errores; "
         )
-        self.conn.commit()
+        self.commit()

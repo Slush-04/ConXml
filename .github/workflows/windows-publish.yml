@@ -11,6 +11,18 @@ on:
         description: 'ID de la compilación Windows que ya descargaste y revisaste'
         required: true
         type: string
+      release_title:
+        description: 'Título visible de la versión'
+        required: true
+        type: string
+      release_notes:
+        description: 'Descripción de mejoras para los usuarios'
+        required: true
+        type: string
+      signatures_json:
+        description: 'Contenido de update-signatures.json generado localmente tras revisar ZIP y Setup'
+        required: true
+        type: string
 permissions:
   actions: read
   contents: write
@@ -22,6 +34,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
       - name: Validar compilación elegida
         shell: pwsh
         env:
@@ -62,22 +77,40 @@ jobs:
             if ($expected -notmatch '^[0-9a-f]{64}$' -or $actual -ne $expected) { throw "SHA-256 incorrecto para $file." }
           }
           "CONXML_RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Verificar firmas del editor
+        shell: pwsh
+        env:
+          CONXML_SIGNATURES_JSON: ${{ inputs.signatures_json }}
+        run: |
+          python -m pip install 'cryptography>=42.0'
+          if ($LASTEXITCODE -ne 0) { throw "No se pudo instalar el verificador de firmas." }
+          $signaturesFile = Join-Path $env:RUNNER_TEMP 'update-signatures.json'
+          [System.IO.File]::WriteAllText($signaturesFile, $env:CONXML_SIGNATURES_JSON, [System.Text.UTF8Encoding]::new($false))
+          python scripts/sign_updates.py verify build-artifact --version $env:CONXML_RELEASE_VERSION --signatures-file $signaturesFile
+          if ($LASTEXITCODE -ne 0) { throw "Las firmas no corresponden al build aprobado; no se publicará." }
       - name: Publicar Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          CONXML_RELEASE_TITLE: ${{ inputs.release_title }}
+          CONXML_RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           $tag = "v$env:CONXML_RELEASE_VERSION"
           $exe = "build-artifact/installer/ConXml-Setup-$env:CONXML_RELEASE_VERSION-windows-x64.exe"
           $zip = "build-artifact/ConXml-$env:CONXML_RELEASE_VERSION-windows-x64.zip"
+          if ([string]::IsNullOrWhiteSpace($env:CONXML_RELEASE_TITLE) -or [string]::IsNullOrWhiteSpace($env:CONXML_RELEASE_NOTES)) { throw "Faltan el título o las mejoras de la versión." }
+          $notesFile = Join-Path $env:RUNNER_TEMP 'conxml-release-notes.md'
+          [System.IO.File]::WriteAllText($notesFile, $env:CONXML_RELEASE_NOTES, [System.Text.UTF8Encoding]::new($false))
           $releasesBefore = gh api "repos/${{ github.repository }}/releases?per_page=100" | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { throw "No se pudieron consultar las Releases." }
           $existingRelease = $releasesBefore | Where-Object { $_.tag_name -eq $tag } | Select-Object -First 1
           if ($existingRelease) {
             if (-not $existingRelease.draft) { throw "La versión ya está publicada; no sobrescribirla." }
             if ($existingRelease.target_commitish -ne $env:CONXML_BUILD_SHA) { throw "El borrador pertenece a otra compilación." }
+            gh release upload $tag "$exe.sig.json" "$zip.sig.json" --clobber
+            if ($LASTEXITCODE -ne 0) { throw "No se pudieron cargar las firmas en el borrador." }
           } else {
-            gh release create $tag $exe "$exe.sha256" $zip "$zip.sha256" --target $env:CONXML_BUILD_SHA --draft --title "ConXml $env:CONXML_RELEASE_VERSION" --notes "Instalador y paquete de actualización directa Windows x64. Conserva los datos locales."
+            gh release create $tag $exe "$exe.sha256" "$exe.sig.json" $zip "$zip.sha256" "$zip.sig.json" --target $env:CONXML_BUILD_SHA --draft --title "$env:CONXML_RELEASE_TITLE" --notes-file $notesFile
             if ($LASTEXITCODE -ne 0) { throw "Falló la carga de la versión." }
           }
           if ($LASTEXITCODE -ne 0) { throw "No se pudieron consultar las Releases." }
@@ -93,8 +126,14 @@ jobs:
           $assetZip = ($release.assets | Where-Object { $_.name.EndsWith('.zip') } | Select-Object -First 1).digest
           $expectedZip = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
           if ($assetZip -ne "sha256:$expectedZip") { throw "Digest de ZIP ausente o incorrecto; queda en borrador." }
+          foreach ($signedFile in @("$exe.sig.json", "$zip.sig.json")) {
+            $signatureName = Split-Path -Leaf $signedFile
+            $signatureAsset = @($release.assets | Where-Object { $_.name -ceq $signatureName })
+            $signatureHash = (Get-FileHash -Algorithm SHA256 $signedFile).Hash.ToLower()
+            if ($signatureAsset.Count -ne 1 -or $signatureAsset[0].digest -ne "sha256:$signatureHash") { throw "Firma pública ausente o incorrecta; queda en borrador." }
+          }
           $latest = gh api "repos/${{ github.repository }}/releases/latest" --jq .tag_name 2>$null
           $makeLatest = 'true'
           if ($LASTEXITCODE -eq 0 -and [version]$latest.TrimStart('v') -gt [version]$env:CONXML_RELEASE_VERSION) { $makeLatest = 'false' }
-          gh api --method PATCH "repos/${{ github.repository }}/releases/$releaseId" -F draft=false -f "make_latest=$makeLatest" | Out-Null
+          gh api --method PATCH "repos/${{ github.repository }}/releases/$releaseId" -F draft=false -f "make_latest=$makeLatest" -f "name=$env:CONXML_RELEASE_TITLE" -f "body=$env:CONXML_RELEASE_NOTES" | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "No se pudo publicar." }
