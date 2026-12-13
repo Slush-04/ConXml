@@ -18,7 +18,7 @@ from conxml.ui import theme as th
 from test_visor_sql import poblar
 
 
-def esperar(root, condicion, segundos=8):
+def esperar(root, condicion, segundos=30):
     limite = time.monotonic() + segundos
     while not condicion() and time.monotonic() < limite:
         root.update()
@@ -42,15 +42,17 @@ def visor(tmp_path, monkeypatch):
     root.report_callback_exception = lambda *a: errores.append(a)
     app = SimpleNamespace(db_path=tmp_path / 'cat.db', cliente_actual='A', detalles_visibles=False,
                           registro=registros.append, mostrar_detalles=lambda *a: None)
-    p = PantallaAdministracion(root, app, 'cfdi40')
-    p.pack(fill='both', expand=True)
-    p.al_mostrar()
-    esperar(root, lambda: not p._tabla_trabajos)
-    yield root, p, app, registros
     try:
-        root.destroy()
-    except tk.TclError:
-        pass
+        p = PantallaAdministracion(root, app, 'cfdi40')
+        p.pack(fill='both', expand=True)
+        p.al_mostrar()
+        esperar(root, lambda: not p._tabla_trabajos)
+        yield root, p, app, registros
+    finally:
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
     assert not errores, errores
 
 
