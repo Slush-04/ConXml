@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       build_run_id:
-        description: 'ID de la compilación Windows que ya descargaste y revisaste'
+        description: 'ID de la compilación Windows exitosa que se publicará'
         required: true
         type: string
       release_title:
@@ -20,7 +20,7 @@ on:
         required: true
         type: string
       signatures_json:
-        description: 'Contenido de update-signatures.json generado localmente tras revisar ZIP y Setup'
+        description: 'Firmas locales generadas con los hashes autenticados de la compilación'
         required: true
         type: string
 permissions:
@@ -42,12 +42,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          CONXML_REQUESTED_VERSION: ${{ inputs.version }}
         run: |
           $BUILD_RUN_ID = $env:BUILD_RUN_ID
           if ($BUILD_RUN_ID -notmatch '^\d+$') { throw "ID de compilación inválido." }
           $run = gh api "repos/${{ github.repository }}/actions/runs/$BUILD_RUN_ID" | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { throw "No se pudo consultar la compilación elegida." }
-          if ($run.path -notlike '*windows-release.yml*' -or $run.event -ne 'workflow_dispatch' -or $run.head_branch -ne 'main' -or $run.status -ne 'completed' -or $run.conclusion -ne 'success') {
+          if ($run.path -notlike '*windows-release.yml*' -or $run.display_title -ne "ConXml build $env:CONXML_REQUESTED_VERSION" -or $run.event -ne 'workflow_dispatch' -or $run.head_branch -ne 'main' -or $run.status -ne 'completed' -or $run.conclusion -ne 'success') {
             throw "El ID no corresponde a una compilación Windows exitosa de main."
           }
           "CONXML_BUILD_SHA=$($run.head_sha)" >> $env:GITHUB_ENV

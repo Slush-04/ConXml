@@ -41,6 +41,43 @@ jobs:
       - name: Probar instalación y actualización reales
         shell: pwsh
         run: ./scripts/test_installed_update.ps1
+      - name: Preparar manifiesto de compilación
+        shell: pwsh
+        env:
+          CONXML_RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          $version = $env:CONXML_RELEASE_VERSION
+          function Get-AssetMetadata([string]$kind, [string]$path, [string]$name) {
+            $sidecar = "$path.sha256"
+            if (-not (Test-Path -LiteralPath $path) -or -not (Test-Path -LiteralPath $sidecar)) { throw "Falta $path o su SHA-256." }
+            $fields = (Get-Content -LiteralPath $sidecar -Raw -Encoding ascii).Trim() -split '\s+'
+            $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($fields.Count -ne 2 -or $fields[1] -cne $name -or $fields[0].ToLowerInvariant() -ne $actual) { throw "SHA-256 incorrecto para $path." }
+            return @{ kind = $kind; name = $name; size = [long](Get-Item -LiteralPath $path).Length; sha256 = $actual }
+          }
+          $exeName = "ConXml-Setup-$version-windows-x64.exe"
+          $zipName = "ConXml-$version-windows-x64.zip"
+          $artifacts = @(
+            (Get-AssetMetadata 'installer' "dist/installer/$exeName" $exeName),
+            (Get-AssetMetadata 'zip' "dist/$zipName" $zipName)
+          )
+          $manifest = [ordered]@{
+            schema = 1
+            repository = '${{ github.repository }}'
+            version = $version
+            run_id = [long]$env:GITHUB_RUN_ID
+            head_sha = $env:GITHUB_SHA
+            artifacts = $artifacts
+          }
+          New-Item -ItemType Directory -Path dist/manifest -Force | Out-Null
+          $json = $manifest | ConvertTo-Json -Depth 4 -Compress
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'dist/manifest/ConXml-build-manifest.json'), $json, [System.Text.UTF8Encoding]::new($false))
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ConXml-Build-Manifest
+          path: dist/manifest/ConXml-build-manifest.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Guardar diagnóstico de actualización
         if: always()
         uses: actions/upload-artifact@v4
