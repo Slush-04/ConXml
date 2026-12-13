@@ -419,5 +419,5 @@ def test_incomplete_or_duplicate_package_rejected_before_helper(tmp_path, conten
     release = Release('0.3.0', '', hashlib.sha256(payload).hexdigest(), len(payload), archive.name)
     release = update_signer(release)
     with pytest.raises(UpdateError, match='contener|duplicado'):
-        Updater(tmp_path).apply_update(release, archive)
+        Updater(tmp_path, current='0.2.99').apply_update(release, archive)
     assert not (tmp_path / 'actualizar.ps1').exists()

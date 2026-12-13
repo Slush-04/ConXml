@@ -56,7 +56,10 @@ def test_duplicate_json_fields_are_rejected(signed_release, update_signer):
 def test_unsigned_direct_download_and_install_fail_closed(tmp_path, signed_release, monkeypatch):
     release, payload = signed_release
     monkeypatch.delenv('CONXML_UPDATE_DEMO_URL', raising=False)
-    updater = Updater(tmp_path)
+    # El workflow sincroniza la versión del paquete antes de ejecutar pytest.
+    # Fijar una versión anterior permite que estas pruebas lleguen a validar
+    # firmas aunque el build se solicite para 0.3.0 o una versión posterior.
+    updater = Updater(tmp_path, current='0.2.99')
     path = tmp_path / release.name
     path.write_bytes(payload)
     unsigned = replace(release, signature=b'')
@@ -77,7 +80,7 @@ def test_recomputed_hash_without_new_signature_is_rejected(tmp_path, signed_rele
     path.write_bytes(b'modificado')
     forged = replace(release, size=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
     with pytest.raises(UpdateError, match='firma'):
-        Updater(tmp_path).apply_update(forged, path)
+        Updater(tmp_path, current='0.2.99').apply_update(forged, path)
 
 
 def test_signed_downgrade_is_rejected(tmp_path, signed_release, monkeypatch):
@@ -109,7 +112,7 @@ def test_production_feed_requires_matching_signed_sidecar(tmp_path, monkeypatch,
         response.status_code = 200
         response.raw = io.BytesIO({LATEST_URL: body, signature_url: signature, release.url: payload}[url])
         return response
-    updater = Updater(tmp_path, session=SimpleNamespace(get=get))
+    updater = Updater(tmp_path, current='0.2.99', session=SimpleNamespace(get=get))
     if mode == 'valid':
         checked = updater.check()
         assert checked.signature == release.signature
@@ -124,7 +127,7 @@ def test_production_feed_requires_matching_signed_sidecar(tmp_path, monkeypatch,
 def test_frozen_binary_cannot_enable_unsigned_demo(tmp_path, monkeypatch, signed_release):
     monkeypatch.setenv('CONXML_UPDATE_DEMO_URL', 'http://127.0.0.1:8765/latest')
     monkeypatch.setattr('sys.frozen', True, raising=False)
-    updater = Updater(tmp_path)
+    updater = Updater(tmp_path, current='0.2.99')
     assert updater.demo == ''
     with pytest.raises(UpdateError, match='firma'):
         updater.download(replace(signed_release[0], signature=b''))
