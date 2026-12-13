@@ -45,8 +45,16 @@ def visor(tmp_path, monkeypatch):
     try:
         p = PantallaAdministracion(root, app, 'cfdi40')
         p.pack(fill='both', expand=True)
-        p.al_mostrar()
-        esperar(root, lambda: not p._tabla_trabajos)
+        # La carga inicial solo establece datos para las pruebas visuales.
+        # Evita dejar un worker de Tk vivo entre pruebas en el runner Windows;
+        # las pruebas de refresco y cancelación ejercitan _cargar_tabla aparte.
+        p._cliente_cargado = app.cliente_actual
+        consulta = p._consulta_visor()
+        with Catalogo(app.db_path, solo_lectura=True) as catalogo:
+            catalogo.conn.execute('BEGIN')
+            datos = LectorVisor(catalogo, consulta, cache=p._cache_consultas).pagina()
+        p._tabla_cola.put(('listo', p._tabla_version, datos))
+        p._procesar_cola_tabla()
         yield root, p, app, registros
     finally:
         try:
