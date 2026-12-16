@@ -24,13 +24,17 @@ def preparar(base):
 def test_respaldo_autocontenido_restaura_xml_externo_y_sesion(tmp_path):
     base = tmp_path / 'original'
     uuid = preparar(base)
-    (base / 'privada.key').write_text('no respaldar')
+    privados = ['privada.key', 'firma.PFX', 'llave.pem', 'firma.p12', 'firma.cer']
+    for nombre in privados:
+        (base / nombre).write_text('no respaldar')
+    (base / '.conxml-cliente').write_text('C1')
     (base / 'configuraciones').mkdir()
     (base / 'configuraciones' / 'columnas_cfdi.json').write_text('{"ocultas": ["ruta"]}')
     resultado = crear_respaldo(base, tmp_path / 'respaldo.zip')
     assert resultado.faltantes == []
     with zipfile.ZipFile(resultado.ruta) as z:
-        assert 'privada.key' not in z.namelist()
+        assert not set(privados).intersection(z.namelist())
+        assert z.read('.conxml-cliente') == b'C1'
     destino = tmp_path / 'recuperado'
     destino.mkdir()
     (destino / 'anterior.txt').write_text('conservar')

@@ -1,10 +1,12 @@
-# Licencias de prueba cloud
+# Ediciones protegidas de ConXml
 
-La integración se activa **solo en una edición compilada de prueba**. El código de
-este checkout y las ediciones anteriores quedan exentos. No hay una política
-comercial/perpetua ni un plazo de prueba fijo: el administrador elige los días al
-crear cada licencia (1–365) y las plazas (1–10). El servicio del piloto está desplegado y activo en
-`https://conxml-licensing.slush04-conxml.workers.dev`.
+La ejecución desde fuentes conserva el perfil de desarrollo. PyInstaller exige una
+política pública de licencia para GUI y CLI. El perfil predeterminado es trial.
+Para generar la edición comercial define CONXML_EDITION=commercial
+y CONXML_COMMERCIAL_CONFIG con la ruta de la política pública aprobada.
+Ambos perfiles usan el permiso temporal firmado v1. El estado de concesión del
+protocolo sigue siendo trial. La edición comercial no agrega cobros ni licencias
+perpetuas. El administrador controla duración y equipos por licencia.
 
 ## Preparar una edición de prueba
 
@@ -38,9 +40,7 @@ $env:CONXML_TRIAL_CONFIG = 'C:\ruta\politica-publica.json'
 archivos Python de GUI **y CLI**. Una configuración inválida aborta la compilación.
 La aplicación instalada no consulta esa variable ni un JSON externo para decidir
 si exige licencia. La ausencia de claves/HTTPS en modo `trial` bloquea el arranque.
-Sin esa variable al compilar se obtiene la edición de desarrollo exenta: identificar
-claramente el artefacto antes de entregarlo. No publicar builds de desarrollo como
-una edición protegida. Este procedimiento no firma el ejecutable con un certificado
+Sin la variable de prueba se usa `config/licensing-trial.json`. Este procedimiento no firma el ejecutable con un certificado
 Windows/macOS; eso corresponde al proceso de distribución.
 
 ## Compilación desde main en GitHub Actions
@@ -98,7 +98,7 @@ fuera del expediente fiscal habitual y contiene solo el bloqueo de sesión y una
 del permiso, además de la outbox técnica `telemetry.json`. No contiene el token ni el código. No incluir esa carpeta ni el keyring
 en respaldos fiscales. Restaurar un respaldo de ConXml no revierte una denegación.
 
-Solo se admite una sesión de la edición de prueba por instalación, compartida entre
+Solo se admite una sesión de una edición protegida por instalación, compartida entre
 GUI, CLI y ejecutor periódico. Una segunda sesión informa que ConXml está abierto;
 una tarea del sistema se reintentará en su siguiente ejecución. Se envía `closed`
 al cerrar normalmente, con UUID y secuencia de sesión para que un cierre tardío no
@@ -111,8 +111,8 @@ en que ConXml estuvo apagado.
 El control se comprueba antes de una operación GUI, un comando CLI y cada tarea
 SAT/cliente semanal nuevo. Una operación en curso termina; el modal espera a que
 termine y a que se cierren los diálogos existentes. Los datos no se eliminan.
-El monitor directo mantiene sus propios mensajes/bloqueos: **ambos** controles
-deben permitir el acceso; una licencia nueva no elimina un bloqueo del monitor.
+La interfaz ya no inicia el monitor directo. Los avisos y controles administrativos
+se reciben mediante el servicio de licencias.
 
 ## Administrador y cambio de licencia
 
@@ -142,8 +142,7 @@ D1 local para verificar plazas, reintentos, cambio de licencia y concurrencia.
 
 El despliegue y las credenciales reales del piloto ya están configurados. Siguen
 pendientes la retención general de licencias/IP y respaldos D1, auditoría ampliada de transferencias, recuperación de
-credenciales y reasignación de equipos. Mensajes cloud y ampliación de plazo siguen
-fuera de esta API. Antes de publicar se necesita probar el instalador Windows real
+credenciales y reasignación de equipos. La API incluye mensajes y ampliación de plazo. Antes de publicar se necesita probar el instalador Windows real
 (con/sin red, cambio de reloj, cierre durante una escritura, actualización y
 restauración) sin XML reales. Las pruebas locales no certifican esa experiencia ni
 resistencia a modificar el ejecutable o restaurar todo el sistema/keyring.
@@ -230,3 +229,13 @@ El instalador está como artefacto privado y registrado como build pendiente en 
 Administrador para **Descargar build**; todavía requiere publicar la actualización
 para distribuirla. Los equipos con 0.2.32 necesitan actualizarse para enviar sesiones
 y diagnóstico; sus permisos y fechas actuales se conservan.
+
+
+## Canal comercial para Windows
+
+UpdateManager solicita la versión al workflow existente. El repositorio elige
+la edición mediante la variable CONXML_EDITION. Si no se define se usa trial.
+Para habilitar commercial hace falta incorporar config/licensing-commercial.json
+con URL y claves públicas verificadas independientemente contra el firmante.
+El contrato de permisos sigue en v1. La instalación debe reportar la edición
+solicitada y rechazar operaciones sin activación. El flujo no publica versiones.

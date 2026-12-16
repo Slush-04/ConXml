@@ -52,7 +52,7 @@ def request_json(url, path, payload=None, token=None, *, limit=MAX_RESPONSE):
                 if len(raw) > limit or time.monotonic() > deadline:
                     raise ValueError()
             result = json.loads(raw)
-            if not isinstance(result, dict) or result.get('schema') != 1:
+            if not isinstance(result, dict) or type(result.get('schema')) is not int or result['schema'] != 1:
                 raise ValueError()
             return result
     except (requests.RequestException, ValueError, TypeError, OSError):
@@ -94,6 +94,9 @@ class LicenseClient:
     def __init__(self, *, mode=None, url=None, keys=None, directory=None, vault=keyring,
                  wall=time.time, monotonic=time.monotonic):
         self.mode = distribucion.MODE if mode is None else mode
+        import sys
+        if getattr(sys, 'frozen', False) and self.mode not in ('trial', 'commercial'):
+            raise LicenseError('La distribución instalada requiere una política de licencia válida.')
         self.required = self.mode != 'development'
         self.url = distribucion.SERVICE_URL if url is None else url
         self.keys = distribucion.TRUSTED_KEYS if keys is None else keys
@@ -102,7 +105,7 @@ class LicenseClient:
         self.mutex = threading.RLock()
         self.sync_mutex = threading.Lock()
         self.lease = None
-        self.error = 'Activación pendiente. Introduce tu código de prueba.'
+        self.error = 'Activación pendiente. Introduce tu código de licencia.'
         self.next_attempt = 0
         self.failures = 0
         self.anchor = None
@@ -115,15 +118,15 @@ class LicenseClient:
         self.closed = False
         if not self.required:
             return
-        if self.mode != 'trial':
+        if self.mode not in ('trial', 'commercial'):
             raise LicenseError('Modo de distribución desconocido.')
         try:
             self.url = validate_url(self.url)
         except MonitoringError:
-            raise LicenseError('Esta edición de prueba no tiene un servicio válido incluido.') from None
+            raise LicenseError('Esta edición no tiene un servicio válido incluido.') from None
         if not self.url.startswith('https://') or not self.keys or any(
                 not isinstance(v, bytes) or len(v) != 32 for v in self.keys.values()):
-            raise LicenseError('Esta edición de prueba no tiene URL HTTPS y claves públicas válidas.')
+            raise LicenseError('Esta edición no tiene URL HTTPS y claves públicas válidas.')
         self.directory.mkdir(parents=True, exist_ok=True)
         self.process_lock = InstallationLock(self.directory / 'session.lock')
         try:
@@ -243,20 +246,11 @@ class LicenseClient:
             permitted = self.lease.permits_use(int(now))
             if not permitted:
                 self.error = {'blocked': 'Licencia o equipo bloqueado.', 'revoked': 'Licencia revocada.',
-                              'expired': 'La prueba ha vencido.'}.get(self.lease.status,
+                              'expired': 'La licencia ha vencido.'}.get(self.lease.status,
                               'Validación vencida. Conecta para renovar el permiso.')
             return permitted
 
     def require(self):
-        # Ambos controles deben permitir el acceso; una licencia no borra un
-        # bloqueo previo del monitor directo, incluso si se desactiva el reporte.
-        from conxml.monitoreo import config_path, read_record, validate_record, ControlState
-        try:
-            path = config_path()
-            if path.exists() and ControlState(validate_record(read_record(path))).blocked:
-                raise LicenseError('Acceso suspendido por el administrador del monitor directo.')
-        except MonitoringError:
-            raise LicenseError('No se pudo validar el control del monitor directo.') from None
         if not self.allowed():
             raise LicenseError(self.error)
 

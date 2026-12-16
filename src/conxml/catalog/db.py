@@ -787,7 +787,7 @@ class Catalogo:
         where, params = self._filtros_consulta(
             cliente, desde, hasta, tipo, sin_estatus, uuid, rfc, serie, folio, tipos
         )
-        if seleccion_boveda:
+        if seleccion_boveda and desde_pago is None and hasta_pago is None:
             where += " AND EXISTS (SELECT 1 FROM seleccion_boveda s WHERE s.uuid = comprobantes.uuid AND s.cliente = ?)"
             params.append(cliente)
         if desde_pago is not None or hasta_pago is not None:
@@ -847,7 +847,7 @@ class Catalogo:
         if cliente is not None:
             where += " AND EXISTS (SELECT 1 FROM comprobantes_clientes cc WHERE cc.uuid = c.uuid AND cc.cliente = ?)"
             params.append(cliente)
-        if seleccion_boveda:
+        if seleccion_boveda and desde_pago is None and hasta_pago is None:
             where += " AND EXISTS (SELECT 1 FROM seleccion_boveda s WHERE s.uuid = c.uuid AND s.cliente = ?)"
             params.append(cliente)
             where += (

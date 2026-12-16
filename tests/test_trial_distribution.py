@@ -15,6 +15,10 @@ def test_distribution_contains_only_public_configuration(tmp_path):
     config = runpy.run_path(str(destination))
     assert config['MODE'] == 'trial'
     assert config['TRUSTED_KEYS'] == {'key-1': b'p' * 32}
+    generate(policy, destination, 'commercial')
+    assert runpy.run_path(str(destination))['MODE'] == 'commercial'
+    with pytest.raises(ValueError):
+        generate(policy, destination, 'desconocido')
     policy.write_text(json.dumps({'service_url': 'http://localhost', 'trusted_keys': {}}))
     with pytest.raises(ValueError):
         generate(policy, destination)
@@ -22,6 +26,7 @@ def test_distribution_contains_only_public_configuration(tmp_path):
 
 def test_pyinstaller_archive_uses_trial_policy_instead_of_cached_development(tmp_path):
     """Ejercita el PYZ real con el caché de código que mantiene PyInstaller."""
+    import os
     import subprocess
     import sys
     pytest.importorskip('PyInstaller')
@@ -51,6 +56,7 @@ print('GUI and CLI: trial policy verified in actual PYZ archives.')
 ''')
     result = subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
                              '--workpath', str(tmp_path / 'work'), '--distpath', str(tmp_path / 'dist'),
-                             str(spec)], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+                             str(spec)], cwd=tmp_path, env={**os.environ, "PYINSTALLER_CONFIG_DIR": str(tmp_path / "cache")},
+                            capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'trial policy verified' in result.stdout

@@ -15,6 +15,9 @@ concurrency:
 jobs:
   installer:
     runs-on: windows-latest
+    env:
+      CONXML_EDITION: ${{ vars.CONXML_EDITION || 'trial' }}
+      CONXML_COMMERCIAL_CONFIG: config/licensing-commercial.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,7 +36,15 @@ jobs:
       - name: Instalar Inno Setup
         shell: pwsh
         run: choco install innosetup --no-progress -y
-      - name: Compilar y probar edición de prueba
+      - name: Comprobar política de edición
+        shell: pwsh
+        run: |
+          if ($env:CONXML_EDITION -notin @('trial', 'commercial')) { throw 'Edición desconocida' }
+          if ($env:CONXML_EDITION -eq 'commercial' -and -not (Test-Path $env:CONXML_COMMERCIAL_CONFIG)) {
+            throw 'Falta la política pública aprobada para la edición comercial'
+          }
+          Write-Host "Edición solicitada $env:CONXML_EDITION"
+      - name: Compilar y probar edición protegida
         shell: pwsh
         env:
           CONXML_TRIAL_CONFIG: config/licensing-trial.json

@@ -21,7 +21,7 @@
     },
     pagos: {
       title: "Conecta cada pago.",
-      subtitle: "Relaciona tus facturas PPD con sus complementos REP.",
+      subtitle: "Fecha de pago · Enero de 2026",
       stats: [["Complementos", "12", " REP", "Pagos registrados"], ["Importe pagado", "$72,500", ".00", "En este periodo"], ["Saldo insoluto", "$18,560", ".00", "En documentos relacionados"]],
       tableTitle: "Conciliación de pagos",
       headers: ["Complemento", "Factura", "Situación", "Pagado"],
@@ -37,7 +37,7 @@
     },
     boveda: {
       title: "Un lugar para tus XML.",
-      subtitle: "Organiza los archivos por cliente, dirección y periodo.",
+      subtitle: "Los XML descargados del SAT se importan al visor.",
       stats: [["Emitidos", "80", " XML", "Enero 2026"], ["Recibidos", "48", " XML", "Enero 2026"], ["Duplicados", "0", " nuevos", "Identificación por UUID"]],
       tableTitle: "Bóveda de XML",
       headers: ["Carpeta", "Dirección", "Periodo", "Archivos"],

@@ -52,7 +52,7 @@ def test_boveda_busca_fecha_pago_fuera_de_carpetas_y_filtra_cada_pago(tmp_path, 
     assert seleccionar_xmls(config, "A", "Emitidos", anio, mes) == []
     seleccion = seleccionar_xmls(config, "A", "Emitidos", anio, mes, por_fecha_pago=True)
     assert len(seleccion) == 1
-    assert seleccion[0].parent.name == emision[5:7]
+    assert seleccion[0].parent.name.startswith(f"{int(emision[5:7])}. ")
     assert seleccionar_xmls(config, "A", "Recibidos", anio, mes, por_fecha_pago=True) == []
     anios, meses = periodos_disponibles(config, "A", por_fecha_pago=True)
     assert anio in anios and mes in meses
@@ -179,19 +179,21 @@ def test_ui_boveda_y_todas_las_vistas_respetan_periodo_del_pago(tmp_path, monkey
         archivo = crear_rep(tmp_path / "origen")
         copiar_xmls(archivo.parent, Config(), "A", "EKU9003173C9")
         boveda._cliente_preparado = "A"
-        boveda._fecha_base.set("Fecha de pago (REP)")
         boveda._anio.set("2026")
-        boveda._mes.set("11-Nov")
+        boveda._mes.set("12-Dic")
         boveda._actualizar_lista()
         esperar(root, lambda: not boveda._trabajos_carga and boveda._lote_lista is None)
         assert len(boveda._archivos_actuales) == 1
         boveda._cargar_seleccion()
         visor = app._pantallas["pagos"]
         esperar(root, lambda: all(not p._tabla_trabajos and p._lote_presentacion is None for p in app._pantallas.values()))
-        visor._criterio_busqueda.set("Fecha")
-        visor._cambiar_criterio_busqueda("Fecha", programar=False)
+        with Catalogo(app.db_path) as cat:
+            cat.guardar_seleccion_boveda("A", [])
+        visor._criterio_busqueda.set("Fecha de pago")
+        visor._cambiar_criterio_busqueda("Fecha de pago", programar=False)
         visor._fecha.set("01/11/26")
         visor._fecha_hasta.set("30/11/26")
+        visor._aplicar_filtros()
         for vista, titulo in VISTAS_PAGOS:
             visor._cambiar_vista(titulo)
             esperar(root, lambda: not visor._tabla_trabajos and visor._lote_presentacion is None)

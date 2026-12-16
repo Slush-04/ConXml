@@ -26,7 +26,7 @@ def test_copia_xml_organizada_por_direccion_y_periodo(tmp_path, monkeypatch):
     config = Config()
     resultado = copiar_xmls(origen, config, "CLI-1", "EKU9003173C9")
     assert resultado.copiados == 1
-    ruta = tmp_path / "boveda" / "CLI-1" / "Emitidos" / "2024" / "02" / "factura.xml"
+    ruta = tmp_path / "boveda" / "CLI-1" / "2024" / "Emitidas" / "2. Febrero" / "factura.xml"
     # El test usa una instancia normal con CONXML_DATA_DIR fijada abajo.
     assert ruta.is_file()
     assert seleccionar_xmls(config, "CLI-1", "Emitidos", "2024", "02") == [ruta]
@@ -41,9 +41,9 @@ def test_boveda_solo_crea_direcciones_y_migra_masivo_anterior(tmp_path, monkeypa
     monkeypatch.setenv("CONXML_DATA_DIR", str(tmp_path))
     config = Config()
     raiz = inicializar_boveda(config, "CLI-1")
-    assert sorted(p.name for p in raiz.iterdir()) == ["Emitidos", "Recibidos"]
+    assert (raiz / ".conxml-cliente").read_text() == "CLI-1"
 
-    (raiz / "Emitidos" / "Masivo").mkdir()
+    (raiz / "Emitidos" / "Masivo").mkdir(parents=True)
     shutil.copy2(FIXTURES / "ingreso_iva.xml", raiz / "Emitidos" / "Masivo" / "pendiente.xml")
     assert seleccionar_xmls(config, "CLI-1") == []
     assert seleccionar_xmls(config, "CLI-1", "Masivo") == []

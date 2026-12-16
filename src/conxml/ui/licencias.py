@@ -12,8 +12,9 @@ class LicenseView:
     def __init__(self, root, on_ready):
         self.root, self.on_ready = root, on_ready
         self.client = get_client()
+        self.title = 'Licencia comercial' if getattr(self.client, 'mode', '') == 'commercial' else 'Licencia de prueba'
         if self.client.required:
-            self.root.title('ConXml — Licencia de prueba')
+            self.root.title(f'ConXml — {self.title}')
         self.window = None
         self.started = False
         self.busy = False
@@ -30,12 +31,12 @@ class LicenseView:
 
     def show(self):
         window = self.window = tk.Toplevel(self.root)
-        window.title('ConXml — Licencia de prueba')
+        window.title(f'ConXml — {self.title}')
         window.transient(self.root)
         window.protocol('WM_DELETE_WINDOW', self.close)
         body = ttk.Frame(window, padding=24)
         body.pack(fill='both', expand=True)
-        ttk.Label(body, text='Licencia de prueba', font=('TkDefaultFont', 18, 'bold')).pack(anchor='w')
+        ttk.Label(body, text=self.title, font=('TkDefaultFont', 18, 'bold')).pack(anchor='w')
         ttk.Label(body, text='La activación requiere internet. Se comparte el identificador de instalación,\nversión, sistema, sesiones, categorías de error y última IP con el servicio.\nLos XML, RFC y credenciales fiscales permanecen en tu equipo.\nAl vencer o bloquearse el acceso, tus archivos se conservan.',
                   wraplength=550, justify='left').pack(anchor='w', pady=12)
         self.status = ttk.Label(body, text=self.client.error, wraplength=550, justify='left')

@@ -35,7 +35,7 @@ def test_configuracion_guardado_persiste_y_separa_carpetas(tmp_path, monkeypatch
         ajustes._carpeta_sat.set(str(tmp_path / "xml"))
         ajustes._guardar_destino_sat()
         assert Config().carpeta_boveda == tmp_path / "xml"
-        ajustes._modo_sat.set("Conservar ZIP sin extraer")
+        ajustes._modo_sat.set("Organizar XML y conservar ZIP")
         ajustes._cambiar_modo_sat(ajustes._modo_sat.get())
         ajustes._carpeta_sat.set(str(tmp_path / "zip"))
         ajustes._guardar_destino_sat()

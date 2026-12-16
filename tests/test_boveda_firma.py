@@ -27,3 +27,35 @@ def test_firma_local_por_cliente(tmp_path: Path, monkeypatch):
 
     quitar_archivos(config, "CLI-1")
     assert archivos_guardados(config, "CLI-1") is None
+
+
+def test_boveda_efirma_nombres_originales_y_aislamiento(tmp_path, monkeypatch):
+    from conxml.sat.boveda_firma import carpeta_boveda_firma, certificado_guardado
+    from conxml.respaldos import crear_respaldo
+    from conxml.catalog.db import Catalogo
+    from zipfile import ZipFile
+    monkeypatch.setenv("CONXML_DATA_DIR", str(tmp_path))
+    cfg = Config()
+    with Catalogo(cfg.db_path) as db:
+        db.crear_cliente("a", "Demo", "ABC010101AA1")
+        db.crear_cliente("b", "Otro", "DEF020202BB2")
+    carpeta = carpeta_boveda_firma(cfg, "a", crear=True)
+    assert carpeta == tmp_path / "boveda" / "Demo_ABC010101AA1" / "e.firma"
+    if os.name == "posix":
+        assert carpeta.stat().st_mode & 0o077 == 0
+    cer = carpeta / "00001002.CER"
+    key = carpeta / "Clave privada.KEY"
+    cer.write_bytes(b"cer")
+    assert certificado_guardado(cfg, "a") == cer
+    assert archivos_guardados(cfg, "a") is None
+    key.write_bytes(b"key")
+    assert archivos_guardados(cfg, "a") == (cer, key)
+    assert archivos_guardados(cfg, "b") is None
+    (carpeta / "otra.key").write_bytes(b"key2")
+    assert archivos_guardados(cfg, "a") is None
+    (carpeta / "otra.key").unlink()
+    (carpeta / "notas.txt").write_text("prueba")
+    quitar_archivos(cfg, "a")
+    assert cer.exists() and key.exists()
+    with ZipFile(crear_respaldo(cfg.base).ruta) as z:
+        assert not any("e.firma" in name for name in z.namelist())

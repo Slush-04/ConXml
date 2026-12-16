@@ -146,7 +146,7 @@ class PantallaDescargas(ctk.CTkFrame):
         self._panel_ampliar_pagos.grid_remove()
         nota = ctk.CTkLabel(
             solicitud, text="El SAT descarga por fecha de emisión. Para incluir REP tardíos, amplía hasta una fecha conocida; "
-            "después selecciona Fecha de pago (REP) en Bóveda. Los XML aún no emitidos o fuera del rango no se incluyen.",
+            "después selecciona Fecha de pago en Conciliación de pagos. Los XML aún no emitidos o fuera del rango no se incluyen.",
             text_color=th.TEXTO_SECUNDARIO, justify="left", anchor="w", font=(th.FUENTE, th.TAM_NOTA),
         )
         nota.grid(row=4, column=0, sticky="ew", pady=(6, 4))
@@ -249,7 +249,7 @@ class PantallaDescargas(ctk.CTkFrame):
         self._mostrar_firma_cliente(cliente)
         self._actualizar_aviso_seguimiento()
         config = Config()
-        modo = "ZIP sin extraer" if config.modo_descarga_sat == "zip" else "XML organizados e importados"
+        modo = "XML organizados y ZIP" if config.modo_descarga_sat == "zip" else "XML organizados e importados"
         destino = config.carpeta_zip_sat if config.modo_descarga_sat == "zip" else config.carpeta_boveda
         self._destino_lbl.configure(text=f"Guardado: {modo}\nDestino: {destino}\nPuedes cambiarlo en Configuración.")
         self._renderizar_historial(solicitudes)
@@ -383,14 +383,15 @@ class PantallaDescargas(ctk.CTkFrame):
             self._key.set(ruta)
 
     def _mostrar_firma_cliente(self, cliente: str) -> None:
-        if cliente != self._cliente_firma_visible:
+        if cliente != self._cliente_firma_visible or not (self._cer.get() or self._key.get()):
             self._cliente_firma_visible = cliente
             self._password.set("")
             guardados = archivos_guardados(Config(), cliente)
             self._cer.set(str(guardados[0]) if guardados else "")
             self._key.set(str(guardados[1]) if guardados else "")
         guardados = archivos_guardados(Config(), cliente)
-        self._btn_quitar_firma.configure(state="normal" if guardados else "disabled")
+        administrada = guardados and guardados[0].parent == carpeta_firma(Config(), cliente)
+        self._btn_quitar_firma.configure(state="normal" if administrada else "disabled")
 
     def _guardar_archivos_firma(self) -> None:
         try:
@@ -593,7 +594,7 @@ class PantallaDescargas(ctk.CTkFrame):
         estado = ESTADOS.get(respuesta.estado, "Estado desconocido")
         texto = f"{estado}. CFDI: {respuesta.numero_cfdis}. XML organizados: {copiados}; incorporados al visor: {insertados}."
         if datos.get("modo_guardado") == "zip":
-            texto = f"{estado}. Paquetes ZIP guardados: {copiados}. Sin extracción ni importación automática."
+            texto = f"{estado}. Paquetes ZIP guardados: {copiados}. XML organizados e importados."
         if respuesta.estado == 3 and datos.get("recuperado"):
             texto = f"{estado}. Esta solicitud ya se había recuperado; no se volvió a descargar el paquete."
         elif respuesta.estado == 3 and not recuperada:

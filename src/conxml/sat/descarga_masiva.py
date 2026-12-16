@@ -11,7 +11,7 @@ import io
 import re
 import zipfile
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from pathlib import PurePosixPath
 from typing import Any
@@ -118,6 +118,7 @@ class FiltroDescarga:
     fecha_inicial: date
     fecha_final: date
     tipo_comprobante: str = ""
+    hora_final: time | None = None
 
     def validar(self) -> None:
         self.rfc = self.rfc.strip().upper()
@@ -162,7 +163,8 @@ class ClienteDescargaSAT:
         root = etree.Element(f"{{{SAT_NS}}}{operacion}", nsmap={"des": SAT_NS})
         attrs = {
             "FechaInicial": _fecha_sat(filtro.fecha_inicial, inicio=True),
-            "FechaFinal": _fecha_sat(filtro.fecha_final, inicio=False),
+            "FechaFinal": (datetime.combine(filtro.fecha_final, filtro.hora_final).isoformat(timespec="seconds")
+                           if filtro.hora_final else _fecha_sat(filtro.fecha_final, inicio=False)),
             "RfcSolicitante": filtro.rfc,
             "TipoSolicitud": "CFDI",
         }

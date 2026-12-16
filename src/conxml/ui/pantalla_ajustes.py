@@ -17,7 +17,6 @@ from conxml.ui import theme as th
 from conxml.ui.iconos import icono
 from conxml.ui.scroll import PaginaDesplazable
 from conxml.ui.periodicidad_sat import ConfiguracionPeriodicaSAT
-from conxml.ui.monitoreo import ConfiguracionMonitoreo
 from conxml.ui.widgets import (
     BotonPrimario, BotonSecundario, Encabezado, PanelCard, ResumenOperacion,
     BarraAdaptable, texto_adaptable,
@@ -141,7 +140,7 @@ class PantallaAjustes(ctk.CTkFrame):
         contenido_sat = ctk.CTkFrame(card_descargas, fg_color="transparent")
         contenido_sat.pack(fill="x", padx=16, pady=12)
         ctk.CTkLabel(contenido_sat, text="Destino de descargas SAT", font=(th.FUENTE, th.TAM_BODY, "bold")).pack(anchor="w")
-        self._modos_sat = {"Organizar XML e importar al visor": "organizado", "Conservar ZIP sin extraer": "zip"}
+        self._modos_sat = {"Organizar XML e importar al visor": "organizado", "Organizar XML y conservar ZIP": "zip"}
         self._modo_sat = tk.StringVar()
         self._carpeta_sat = tk.StringVar()
         self._destinos_sat: dict[str, str] = {}
@@ -167,9 +166,6 @@ class PantallaAjustes(ctk.CTkFrame):
         self._periodicidad_sat = ConfiguracionPeriodicaSAT(contenedor, app)
         self._periodicidad_sat.pack(fill="x", pady=(0, 10))
         self.botones.extend(self._periodicidad_sat.botones)
-        self._monitoreo = ConfiguracionMonitoreo(contenedor)
-        self._monitoreo.pack(fill="x", pady=(0, 10))
-        self.botones.extend(self._monitoreo.botones)
         for panel in (content_op, content_info, contenido, contenido_sat):
             for widget in panel.winfo_children():
                 if isinstance(widget, ctk.CTkLabel):
@@ -201,7 +197,6 @@ class PantallaAjustes(ctk.CTkFrame):
         self.actualizar_stats()
         self._cargar_destino_sat()
         self._periodicidad_sat.cargar()
-        self._monitoreo.load()
 
     def mostrar_periodicidad_sat(self) -> None:
         def desplazar():
@@ -229,11 +224,10 @@ class PantallaAjustes(ctk.CTkFrame):
     def _describir_modo_sat(self) -> None:
         organizado = self._modos_sat[self._modo_sat.get()] == "organizado"
         self._lbl_modo_sat.configure(text=(
-            "Los XML se extraerán y guardarán en cliente / Emitidos o Recibidos / año / mes, "
+            "Los XML se extraerán y guardarán en Nombre_RFC / año / Emitidas o Recibidas / 1. Enero…, "
             "según el CFDI, y se incorporarán al visor. Esta carpeta será la raíz de Bóveda."
             if organizado else
-            "Los paquetes ZIP se conservarán sin extraer ni importar en cliente / solicitud. "
-            "Podrás extraerlos y moverlos manualmente después. La raíz de Bóveda se conserva."
+            "También se guardará una copia ZIP en esta carpeta. Los XML se organizarán en la Bóveda."
         ))
 
     def _elegir_carpeta_sat(self) -> None:

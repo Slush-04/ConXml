@@ -31,15 +31,13 @@ def test_preferencias_destino_conservan_sesion_y_boveda_en_modo_zip(tmp_path, mo
     assert Config().carpeta_zip_sat == tmp_path / "zip"
 
 
-def test_zip_conserva_bytes_sin_extraer(tmp_path, monkeypatch):
+def test_zip_conserva_bytes_y_extrae(tmp_path, monkeypatch):
     monkeypatch.setenv("CONXML_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr("conxml.sat.almacenamiento.guardar_paquete_zip", lambda *args: pytest.fail("No debe extraer ZIP"))
     contenido = paquete_xml()
     resultado = guardar_paquete(contenido, Config(), "C1", "RFC", "SOL1", "P1", modo="zip")
     assert resultado.zip_guardado.read_bytes() == contenido
-    assert resultado.archivos == []
-    assert not list(tmp_path.rglob("*.xml"))
-    assert not Config().carpeta_boveda.exists()
+    assert len(resultado.archivos) == 1
+    assert resultado.archivos == seleccionar_xmls(Config(), "C1")
 
 
 @pytest.mark.parametrize("rfc,direccion", [("EKU9003173C9", "Emitidos"), ("COSC8001137NA", "Recibidos")])
@@ -50,13 +48,13 @@ def test_xml_organizado_en_raiz_elegida_visible_en_boveda(tmp_path, monkeypatch,
     resultado = guardar_paquete(paquete_xml(), Config(), "C1", rfc, "SOL1", "P1", modo="organizado")
     assert resultado.copiados == 1
     assert resultado.errores == 0
-    assert resultado.archivos == [raiz / "C1" / direccion / "2024" / "02" / "factura.xml"]
+    assert resultado.archivos == [raiz / "C1" / "2024" / (direccion[:-2] + "as") / "2. Febrero" / "factura.xml"]
     assert seleccionar_xmls(Config(), "C1", direccion, "2024", "02") == resultado.archivos
     assert resultado.zip_guardado is None
 
 
 @pytest.mark.parametrize("modo", ["zip", "organizado"])
-def test_recuperacion_sat_importa_solo_modo_organizado(tmp_path, monkeypatch, modo):
+def test_recuperacion_sat_importa_en_ambos_modos(tmp_path, monkeypatch, modo):
     monkeypatch.setenv("CONXML_DATA_DIR", str(tmp_path))
     estado_local.guardar({"descargas_sat": {"modo": modo}})
     with Catalogo(Config().db_path) as cat:
@@ -72,8 +70,6 @@ def test_recuperacion_sat_importa_solo_modo_organizado(tmp_path, monkeypatch, mo
         def cerrar(self): pass
     monkeypatch.setattr("conxml.ui.pantalla_descargas.CredencialEFirma.cargar", lambda *args: SimpleNamespace(rfc="EKU9003173C9"))
     monkeypatch.setattr("conxml.ui.pantalla_descargas.ClienteDescargaSAT", SAT)
-    if modo == "zip":
-        monkeypatch.setattr("conxml.sat.seguimiento.importar_carpetas", lambda *args: pytest.fail("ZIP no debe importar al catálogo"))
     resultados = []
     app = SimpleNamespace(db_path=Config().db_path, ejecutar=lambda trabajo, presentar, texto, **kwargs: presentar(trabajo()), actualizar_resumen=lambda: None, _pantallas={})
     pantalla = SimpleNamespace(
@@ -91,11 +87,11 @@ def test_recuperacion_sat_importa_solo_modo_organizado(tmp_path, monkeypatch, mo
     PantallaDescargas._verificar(pantalla)
     assert resultados[0].recuperada is True
     with Catalogo(Config().db_path) as cat:
-        assert cat.contar("comprobantes") == (1 if modo == "organizado" else 0)
+        assert cat.contar("comprobantes") == 1
         fila = cat.obtener_solicitud_descarga("SOL1")
         assert fila["recuperado"] == 1
         mensaje = fila["mensaje"]
-        assert ("ZIP sin extraer" if modo == "zip" else "XML organizados") in mensaje
+        assert ("XML organizados y ZIP" if modo == "zip" else "XML organizados") in mensaje
     # Cambiar el modo no reenvía ni vuelve a recuperar una solicitud guardada.
     estado_local.guardar({"descargas_sat": {"modo": "zip" if modo == "organizado" else "organizado"}})
     PantallaDescargas._verificar(pantalla)

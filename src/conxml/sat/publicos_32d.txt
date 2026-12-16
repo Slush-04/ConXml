@@ -1,0 +1,12 @@
+https://eu2dypprostamonitores.blob.core.windows.net/cdn/Content/Js/regenerator-runtime/0.13.7/runtime.min.js
+https://eu2dypprostamonitores.blob.core.windows.net/cdn/Content/Js/zone.js/0.11.3/zone.min.js
+https://eu2dypprostamonitores.blob.core.windows.net/cdn/Content/Js/import-map-overrides/2.2.0/import-map-overrides.js
+https://eu2dypprostamonitores.blob.core.windows.net/cdn/Content/Js/systemjs/6.8.3/system.min.js
+https://eu2dypprostamonitores.blob.core.windows.net/cdn/Content/Js/systemjs/6.8.3/extras/amd.min.js
+https://eu2dypprostamonitores.blob.core.windows.net/cdn/Content/Js/systemjs/6.8.3/extras/named-register.min.js
+https://eu2dypprostamonitores.blob.core.windows.net/cdn/Content/Js/bootstrap/5.1.1/bootstrap.min.js
+https://eu2dypprostamonitores.blob.core.windows.net/cdn/Content/Css/bootstrap/5.1.1/bootstrap.min.css
+https://eu2dypprostamonitores.blob.core.windows.net/cdn/Content/Css/fontawesome/v5.10.0/all.css
+https://eu2dypprostamonitores.blob.core.windows.net/cdn/Content/Css/primeicons/4.1.0/primeicons.css
+https://framework-gb.cdn.gob.mx/assets/styles/main.css
+https://eu2dypprostamonitores.blob.core.windows.net/cdn/Content/Js/single-spa/5.9.0/single-spa.min.js

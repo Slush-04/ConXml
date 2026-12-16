@@ -43,16 +43,21 @@ def cargar_firma(config: Config, cliente: str, rfc: str) -> CredencialEFirma:
     archivos = archivos_guardados(config, cliente)
     if not archivos:
         raise ErrorDescargaSAT('Autoriza la e.firma de este cliente en Descargas SAT.')
+    password = clave_local(config, cliente)
+    fiel = CredencialEFirma.cargar(*archivos, password)
+    if fiel.rfc != rfc:
+        raise ErrorDescargaSAT('El RFC del cliente cambió; vuelve a autorizar su e.firma.')
+    return fiel
+
+
+def clave_local(config: Config, cliente: str) -> str:
     try:
         password = _almacen().get_password(servicio(config), cliente)
     except Exception as exc:
         raise ErrorDescargaSAT('No se pudo abrir el almacén seguro; inicia sesión en el equipo y autoriza la e.firma.') from exc
     if not password:
         raise ErrorDescargaSAT('Falta autorizar la e.firma para las descargas periódicas.')
-    fiel = CredencialEFirma.cargar(*archivos, password)
-    if fiel.rfc != rfc:
-        raise ErrorDescargaSAT('El RFC del cliente cambió; vuelve a autorizar su e.firma.')
-    return fiel
+    return password
 
 
 def revocar(config: Config, cliente: str) -> None:

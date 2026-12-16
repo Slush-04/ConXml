@@ -15,7 +15,7 @@ from conxml.catalog.db import Catalogo
 from conxml.config import Config
 from conxml.sat.archivo_solicitudes import conservar_paquete, exportar_paquetes, limpiar_vencidas, paquetes_locales
 from conxml.sat.descarga_masiva import ErrorDescargaSAT, RespuestaSAT
-from conxml.sat.periodicas import ejecutar_pendientes, guardar_plan, ocurrencia, plan_predeterminado, proximas, validar_plan
+from conxml.sat.periodicas import ejecutar_pendientes, guardar_plan, ocurrencia, periodo, plan_predeterminado, proximas, validar_plan
 
 ZONA = ZoneInfo('America/Merida')
 
@@ -31,27 +31,37 @@ def config(tmp_path, monkeypatch):
 
 def plan_activo():
     plan = plan_predeterminado()
-    plan.update(activo=True, desde='2026-10-13T00:00:00+00:00', direccion='Emitidos')
+    plan['revisar']['cada'] = 3
+    plan.update(activo=True, zona='America/Merida', desde='2026-10-13T00:00:00+00:00', direccion='Emitidos')
     return plan
 
 
 def test_horarios_independientes_y_proximas_fechas():
     plan = plan_activo()
-    viernes = datetime(2026, 10, 16, 16, tzinfo=ZONA)
-    lunes = datetime(2026, 10, 19, 8, tzinfo=ZONA)
-    assert ocurrencia(plan, 'solicitar', viernes - timedelta(minutes=1)) is None
-    assert ocurrencia(plan, 'solicitar', viernes) == viernes
-    assert ocurrencia(plan, 'revisar', viernes) is None
-    assert proximas(plan, 'solicitar', datetime(2026, 10, 13, tzinfo=ZONA)) == viernes
-    assert proximas(plan, 'revisar', viernes) == lunes
-    plan['solicitar']['cada'] = 2
-    assert ocurrencia(plan, 'solicitar', viernes + timedelta(weeks=1)) == viernes
-    assert ocurrencia(plan, 'solicitar', viernes + timedelta(weeks=2)) == viernes + timedelta(weeks=2)
+    lunes = datetime(2026, 10, 19, 16, tzinfo=ZONA)
+    assert ocurrencia(plan, 'solicitar', lunes - timedelta(minutes=1)) is None
+    assert ocurrencia(plan, 'solicitar', lunes) == lunes
+    assert proximas(plan, 'solicitar', lunes) == lunes + timedelta(days=7)
+    plan['revisar']['cada'] = 3
+    assert ocurrencia(plan, 'revisar', lunes) is None
+    assert proximas(plan, 'revisar', lunes) == lunes.replace(hour=17)
+    assert ocurrencia(plan, 'revisar', lunes.replace(hour=17)) == lunes.replace(hour=17)
+    assert ocurrencia(plan, 'revisar', lunes.replace(hour=18)) is None
+    plan['solicitar']['frecuencia'] = 'Mensual'
+    assert proximas(plan, 'solicitar', lunes) == datetime(2026, 11, 2, 16, tzinfo=ZONA)
+
+
+@pytest.mark.parametrize('fecha, inicio, fin', [
+    ('2028-03-02', '2028-02-01', '2028-02-29'),
+    ('2027-01-02', '2026-12-01', '2026-12-31'),
+])
+def test_mes_completo(fecha, inicio, fin):
+    assert [d.isoformat() for d in periodo('Mensual', datetime.fromisoformat(fecha).date())] == [inicio, fin]
 
 
 def test_intervalo_diario_hora_y_zona_validada():
     plan = plan_activo()
-    plan['solicitar'].update(frecuencia='Diario', cada=2, hora='04:15')
+    plan['solicitar'].update(frecuencia='Diario', hora='04:15')
     momento = datetime(2026, 10, 14, 4, 15, tzinfo=ZONA)
     assert ocurrencia(plan, 'solicitar', momento) == momento
     plan['solicitar']['hora'] = '25:00'
@@ -92,15 +102,15 @@ def test_ejecutor_solicita_revisa_organiza_y_no_duplica(config):
             return paquete_xml()
         def cerrar(self): pass
     firma = lambda *args: SimpleNamespace(rfc='EKU9003173C9')
-    viernes = datetime(2026, 10, 16, 16, tzinfo=ZONA)
-    assert ejecutar_pendientes(config, viernes, firma=firma, fabrica_sat=SAT)[0]['estado'] == 'completada'
+    envio = datetime(2026, 10, 19, 16, tzinfo=ZONA)
+    assert ejecutar_pendientes(config, envio, firma=firma, fabrica_sat=SAT)[0]['estado'] == 'completada'
     assert len(solicitudes) == 1
-    assert solicitudes[0].fecha_inicial.isoformat() == '2026-10-09'
-    assert solicitudes[0].fecha_final.isoformat() == '2026-10-15'
-    assert ejecutar_pendientes(config, viernes, firma=firma, fabrica_sat=SAT) == []
+    assert solicitudes[0].fecha_inicial.isoformat() == '2026-10-12'
+    assert solicitudes[0].fecha_final.isoformat() == '2026-10-18'
+    assert ejecutar_pendientes(config, envio, firma=firma, fabrica_sat=SAT) == []
     assert revisiones == []
-    lunes = datetime(2026, 10, 19, 8, tzinfo=ZONA)
-    resultado = ejecutar_pendientes(config, lunes, firma=firma, fabrica_sat=SAT)
+    revision = datetime(2026, 10, 19, 17, tzinfo=ZONA)
+    resultado = ejecutar_pendientes(config, revision, firma=firma, fabrica_sat=SAT)
     assert resultado[0]['tarea'] == 'revisar'
     assert resultado[0]['estado'] == 'completada'
     assert revisiones == ['SOL-1'] and descargas == ['P1']
@@ -109,7 +119,23 @@ def test_ejecutor_solicita_revisa_organiza_y_no_duplica(config):
         assert cat.contar('comprobantes') == 1
     assert list(config.carpeta_boveda.rglob('*.xml'))
     assert len(paquetes_locales(config, 'C1', 'SOL-1')) == 1
-    assert ejecutar_pendientes(config, lunes, firma=firma, fabrica_sat=SAT) == []
+    assert ejecutar_pendientes(config, revision, firma=firma, fabrica_sat=SAT) == []
+
+
+def test_diario_solo_hasta_envio_y_revision_sin_pendientes(config):
+    plan = plan_activo()
+    plan['solicitar']['frecuencia'] = 'Diario'
+    estado_local.guardar({'sat_periodico': {'C1': plan}})
+    sat = Mock()
+    sat.solicitar.return_value = RespuestaSAT(id_solicitud='D1', cod_estatus='5000')
+    firma = Mock()
+    ahora = datetime(2026, 10, 13, 8, tzinfo=ZONA)
+    assert ejecutar_pendientes(config, ahora, firma=firma, fabrica_sat=lambda _: sat) == []
+    firma.assert_not_called()
+    ejecutar_pendientes(config, ahora.replace(hour=16), firma=firma, fabrica_sat=lambda _: sat)
+    filtro = sat.solicitar.call_args.args[0]
+    assert filtro.fecha_inicial == filtro.fecha_final == ahora.date()
+    assert filtro.hora_final.isoformat() == '16:00:00'
 
 
 def test_envio_incierto_no_se_repite_automaticamente(config):
@@ -117,7 +143,7 @@ def test_envio_incierto_no_se_repite_automaticamente(config):
     sat = Mock()
     sat.solicitar.side_effect = ErrorDescargaSAT('Conexión interrumpida')
     fabrica = lambda _: sat
-    momento = datetime(2026, 10, 16, 16, tzinfo=ZONA)
+    momento = datetime(2026, 10, 19, 16, tzinfo=ZONA)
     primero = ejecutar_pendientes(config, momento, firma=lambda *a: object(), fabrica_sat=fabrica)
     assert primero[0]['estado'] == 'error'
     assert ejecutar_pendientes(config, momento + timedelta(minutes=1), firma=lambda *a: object(), fabrica_sat=fabrica) == []
@@ -176,7 +202,7 @@ def test_bloqueo_excluye_otro_ejecutor(config):
 def test_seguimiento_manual_respeta_dia_de_revision_periodica(config):
     estado_local.guardar({'sat_periodico': {'C1': plan_activo()}})
     sat = Mock(); sat.solicitar.return_value = RespuestaSAT(id_solicitud='SOL-P',cod_estatus='5000')
-    ejecutar_pendientes(config, datetime(2026,10,16,16,tzinfo=ZONA), firma=lambda *a:object(), fabrica_sat=lambda _:sat)
+    ejecutar_pendientes(config, datetime(2026,10,19,16,tzinfo=ZONA), firma=lambda *a:object(), fabrica_sat=lambda _:sat)
     with Catalogo(config.db_path) as cat:
         assert len(cat.solicitudes_descarga_pendientes({'EKU9003173C9'})) == 1
         assert cat.solicitudes_descarga_pendientes({'EKU9003173C9'}, incluir_periodicas=False) == []
@@ -212,3 +238,30 @@ def test_seleccion_sat_es_fila_e_icono_accion(tmp_path, monkeypatch):
         assert llamadas==['SOL']
     finally:
         root.destroy()
+
+
+def test_plan_anterior_adopta_zona_y_horarios_nuevos(config, monkeypatch):
+    from conxml.sat import periodicas
+    monkeypatch.setattr(periodicas, 'get_localzone', lambda: ZONA)
+    anterior = plan_activo()
+    anterior.update(zona='UTC', dias_xml=7,
+                    solicitar=dict(frecuencia='Semanal', cada=1, dia=4, hora='15:35'),
+                    revisar=dict(frecuencia='Semanal', cada=1, dia=0, hora='08:00'))
+    estado_local.guardar({'sat_periodico': {'C1': anterior}})
+    plan = periodicas.planes(config)['C1']
+    validar_plan(plan)
+    assert plan['zona'] == ZONA.key and plan['activo']
+    assert plan['solicitar'] == {'frecuencia': 'Semanal', 'hora': '15:35'}
+    assert plan['revisar'] == {'cada': 1, 'inicio': '08:00', 'fin': '17:00'}
+    assert 'dias_xml' not in plan
+
+
+def test_revision_cada_dos_horas_y_rango_invalido():
+    plan = plan_activo()
+    plan['revisar'].update(cada=2, inicio='08:30', fin='17:00')
+    tarde = datetime(2026, 10, 19, 16, 30, tzinfo=ZONA)
+    assert ocurrencia(plan, 'revisar', tarde) == tarde
+    assert proximas(plan, 'revisar', tarde) == datetime(2026, 10, 20, 8, 30, tzinfo=ZONA)
+    plan['revisar']['fin'] = '08:00'
+    with pytest.raises(ValueError):
+        validar_plan(plan)

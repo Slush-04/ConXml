@@ -81,11 +81,17 @@ a_cli = Analysis(
 
 # Sustituir el módulo de política en el archivo Python de ambos ejecutables.
 # Solo contiene URL y claves públicas; nunca empaquetar tokens ni claves privadas.
-trial_config = os.environ.get("CONXML_TRIAL_CONFIG")
+edition = os.environ.get("CONXML_EDITION", "trial")
+if edition == "commercial":
+    trial_config = os.environ.get("CONXML_COMMERCIAL_CONFIG")
+else:
+    trial_config = os.environ.get("CONXML_TRIAL_CONFIG", "config/licensing-trial.json")
+if not trial_config or not os.path.isfile(trial_config):
+    raise RuntimeError("Se requiere una política de licencia válida para distribuir ConXml.")
 if trial_config:
     import runpy
     distribution = runpy.run_path("scripts/trial_distribution.py")
-    policy = distribution["generate"](trial_config, "build/trial/distribucion.py")
+    policy = distribution["generate"](trial_config, f"build/{edition}/distribucion.py", edition)
     for analysis in (a_gui, a_cli):
         distribution["embed_policy"](analysis, policy)
 
@@ -103,7 +109,7 @@ for archive in (pyz_gui, pyz_cli):
 if trial_config:
     for archive in (pyz_gui, pyz_cli):
         distribution["verify_archive"](archive.name, policy)
-    print("Política de prueba verificada dentro de los archivos GUI y CLI.")
+    print(f"Política {edition} verificada en GUI y CLI.")
 
 if sys.platform == "darwin":
     # Los bundles .app de macOS deben contener el layout onedir. Empaquetar
