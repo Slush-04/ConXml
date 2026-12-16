@@ -38,7 +38,7 @@ def _hash(ruta: Path) -> str:
 
 
 def _permitido(rel: Path) -> bool:
-    return not any(p in EXCLUIDOS or p.startswith('.') for p in rel.parts) and rel.suffix.lower() not in {'.cer', '.key'} and not rel.name.endswith(('-wal', '-shm', '-journal'))
+    return not any(p.casefold() in {'e.firma', 'firmas'} or p in EXCLUIDOS or (p.startswith('.') and p != '.conxml-cliente') for p in rel.parts) and rel.suffix.lower() not in {'.cer', '.key', '.pem', '.pfx', '.p12'} and not rel.name.endswith(('-wal', '-shm', '-journal'))
 
 
 def crear_respaldo(base: Path, destino: Path | None = None) -> ResultadoRespaldo:
@@ -58,8 +58,12 @@ def crear_respaldo(base: Path, destino: Path | None = None) -> ResultadoRespaldo
             origen.backup(copia)
             rutas = copia.execute('SELECT uuid, ruta FROM comprobantes').fetchall()
             for uuid, valor in rutas:
-                archivo = Path(valor).resolve()
-                if not archivo.is_file() or archivo.is_symlink():
+                archivo = Path(valor)
+                if archivo.suffix.lower() != '.xml' or archivo.is_symlink() or not archivo.is_file():
+                    faltantes.append(str(archivo))
+                    continue
+                archivo = archivo.resolve()
+                if archivo.suffix.lower() != '.xml':
                     faltantes.append(str(archivo))
                     continue
                 try:

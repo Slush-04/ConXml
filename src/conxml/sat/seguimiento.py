@@ -60,8 +60,9 @@ def procesar_solicitud(
             )
             resultado.copiados += 1 if guardado.zip_guardado else guardado.copiados
             resultado.errores += guardado.errores
-            if modo == "organizado":
-                importados = importar_carpetas(catalogo, guardado.archivos, datos["cliente"])
+            if guardado.archivos:
+                importados = importar_carpetas(catalogo, guardado.archivos, datos["cliente"],
+                                               rfc_esperado=datos["rfc"])
                 resultado.insertados += importados.insertados
                 resultado.errores += importados.errores
             if resultado.errores:
@@ -74,7 +75,7 @@ def procesar_solicitud(
         resultado.recuperada = True
         mensaje = respuesta.mensaje
         destino = config.carpeta_zip_sat if modo == "zip" else config.carpeta_boveda
-        mensaje = f"{mensaje} · {'ZIP sin extraer' if modo == 'zip' else 'XML organizados'}: {destino}"
+        mensaje = f"{mensaje} · {'XML organizados y ZIP' if modo == 'zip' else 'XML organizados'}: {destino}"
         catalogo.guardar_solicitud_descarga(
             cliente=datos["cliente"], rfc=datos["rfc"], direccion=datos["direccion"],
             fecha_inicial=datos["fecha_inicial"], fecha_final=datos["fecha_final"],

@@ -28,8 +28,9 @@ def inicio(tmp_path):
         ejecutar=lambda fn, cb, *a, **kw: llamadas.append((fn, cb, kw)),
     )
     with Catalogo(app.db_path) as cat:
+        cat.crear_cliente("A", "A", "EKU9003173C9")
         importar_carpeta(cat, Path(__file__).parent / "fixtures", "A")
-        cat.crear_cliente("B", "Cliente B")
+        cat.crear_cliente("B", "Cliente B", "ABC010101AA1")
     pantalla = PantallaResumen(root, app)
     pantalla.pack(fill="both", expand=True)
     yield root, pantalla, app, llamadas, rutas

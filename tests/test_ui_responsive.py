@@ -327,9 +327,8 @@ def test_boveda_busca_carpeta_externa_y_filtra_origen(tmp_path, monkeypatch):
         _esperar(raiz, lambda: not pantalla._trabajos_carga and pantalla._lote_lista is None)
         assert len(pantalla._archivos_actuales) == 1
         assert pantalla._tabla.item(pantalla._tabla.get_children()[0], "values")[0] == "Carpeta"
-        # La UI actual conserva editables los filtros de Bóveda; una carpeta
-        # externa se lee completa y no debe filtrarse con esos valores.
-        assert pantalla._combo_anio.cget("state") == "normal"
+        # Las carpetas externas se leen completas.
+        assert pantalla._combo_anio.cget("state") == "disabled"
         pantalla._anio.set("1900")
         pantalla._mes.set("12")
         pantalla._actualizar_lista()

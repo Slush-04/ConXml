@@ -12,8 +12,19 @@ from conxml.sat.seguimiento import procesar_solicitud
 from conxml.ui.pantalla_descargas import PantallaDescargas
 
 
+def paquete_prueba():
+    import io
+    import zipfile
+    from pathlib import Path
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as z:
+        z.writestr(zipfile.ZipInfo("factura.xml"), (Path(__file__).parent / "fixtures/ingreso_iva.xml").read_bytes())
+    return stream.getvalue()
+
+
 def _solicitud(db_path, id_sat="SOL1", rfc="EKU9003173C9", estado=1):
     with Catalogo(db_path) as catalogo:
+        catalogo.asegurar_cliente("C1", "C1", rfc)
         catalogo.guardar_solicitud_descarga(
             cliente="C1", rfc=rfc, direccion="Emitidos",
             fecha_inicial="2024-02-01", fecha_final="2024-02-29",
@@ -46,7 +57,7 @@ def test_seguimiento_espera_paquetes_y_continua_tras_fallo(tmp_path, monkeypatch
             self.paquetes.append(paquete)
             if paquete == "P2" and self.fallar_en_p2:
                 raise RuntimeError("fallo de conexión simulado")
-            return paquete.encode()
+            return paquete_prueba()
 
     sat = SAT()
     pendiente = procesar_solicitud(sat, config.db_path, datos, config)
@@ -62,7 +73,7 @@ def test_seguimiento_espera_paquetes_y_continua_tras_fallo(tmp_path, monkeypatch
         fila = catalogo.obtener_solicitud_descarga("SOL1")
         assert fila["recuperado"] == 0
         assert json.loads(fila["paquetes_recuperados_json"]) == ["P1"]
-    assert (config.carpeta_zip_sat / "C1" / "SOL1" / "P1.zip").read_bytes() == b"P1"
+    assert (config.carpeta_zip_sat / "C1" / "SOL1" / "P1.zip").read_bytes() == paquete_prueba()
 
     sat.fallar_en_p2 = False
     with Catalogo(config.db_path) as catalogo:
@@ -93,7 +104,7 @@ def test_revision_automatica_procesa_pendiente_y_vuelve_a_programarse(tmp_path, 
             return RespuestaSAT(estado=3, cod_estatus="5000", numero_cfdis=1, paquetes=["P1"])
 
         def descargar_paquete(self, rfc, paquete):
-            return b"ZIP"
+            return paquete_prueba()
 
         def cerrar(self):
             pass

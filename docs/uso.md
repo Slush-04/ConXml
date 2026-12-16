@@ -65,3 +65,71 @@ conxml semana
 ```
 
 ---
+
+
+## Servicios del SAT
+
+Selecciona un cliente con RFC y abre **Servicios** en el menú lateral.
+
+### Carpeta de e.firma del cliente
+
+En **Bóveda de XML → Carpeta e.firma** abre la carpeta local del cliente activo. Copia ahí exactamente un certificado de e.firma `.cer` y su llave `.key`. Puedes conservar los nombres originales. No guardes contraseñas ni sellos digitales en esta carpeta. Al volver a **Servicios → Cola de trámites**, ConXml detecta el par. Si hay más de un archivo de cada tipo, deja solo el par que vayas a usar.
+
+La carpeta **Firmas** está en el directorio local del cliente. Los archivos guardados con **Descargas SAT → Guardar e.firma** tienen prioridad.
+
+### Descargas individuales y por lote
+
+En **Servicios → Opinión 32-D** o **Constancia fiscal**, comprueba el cliente, el RFC y la fecha del último archivo antes de pedir otro. **Abrir último** permite consultar el documento guardado sin conectarse al SAT.
+
+- **Automática** usa la e.firma local. Ingresa la contraseña en ConXml por cada trámite, incluso para el mismo RFC. Cancelar el cuadro detiene el lote. La cola no guarda la contraseña ni consulta el llavero.
+- **Semiautomática** abre el navegador para que completes el acceso directamente en el SAT. ConXml intenta generar, validar y archivar el PDF. Es la opción inicial de la ficha cuando no hay un par de archivos de e.firma disponible.
+
+Pulsa **Descargar PDF** para el cliente actual o **Preparar lote** para conservar el modo y elegir más clientes. También puedes abrir **Servicios → Cola de trámites**. Marca uno o ambos documentos, selecciona clientes con Ctrl o ⌘ y clic, y pulsa **Iniciar descargas**. La barra muestra el avance. Selecciona una fila para consultar los errores.
+
+Cada trámite usa una sesión independiente. **Detener** impide comenzar nuevos trámites. Una petición enviada al SAT puede terminar antes de cerrar la sesión.
+
+ConXml usa el formulario oficial del SAT en un perfil temporal del navegador local. Durante el llenado desconecta ese perfil de la red. El código de la página tiene acceso al certificado, la llave cifrada y la contraseña para firmar en el equipo. Antes de pulsar Enviar se restablece la conexión con un filtro que comprueba el destino, los campos originales del formulario y la firma del desafío para el RFC seleccionado. Si la validación falla se bloquea el envío. El SAT recibe la prueba firmada, el RFC, la serie del certificado y los datos de sesión.
+
+Para la Opinión 32-D, ConXml descarga las bibliotecas y estilos autorizados del portal por una conexión separada sin cookies ni parámetros de sesión. La cola no guarda contraseñas, claves ni sesiones en la base de datos. Guarda la carpeta de datos en una unidad local sin sincronización en la nube si quieres evitar copias externas de archivos por otros programas.
+
+La cola requiere conexión al SAT. En la CSF, ConXml conserva el campo oculto jcaptcha si está vacío y no hay una verificación activa. Si se detecta una verificación antes de cargar la e.firma, el modo visible permite completar el acceso en Chrome durante cinco minutos. En segundo plano se indica usar **Semiautomática**. También se bloquea el envío si aparecen o faltan campos, o si cambian valores del formulario. El motivo se muestra por categoría, sin guardar campos ni valores. El lote no se reanuda al cerrar ConXml ni se firma fuera de los trámites seleccionados.
+
+### Navegador SAT y diagnóstico en vivo
+
+La opción **Mostrar navegador y diagnóstico** está activada por defecto. Solo se puede desactivar en modo automático. ConXml abre el navegador con un perfil temporal y muestra una vista adicional en su propia ventana. En modo automático, intervén únicamente si se solicita verificación. Solo la vista de ConXml oculta los campos. La página se actualiza por etapas y durante la espera. Puedes desplazarla con la rueda. Los campos de entrada quedan cubiertos en la vista y las imágenes permanecen en memoria. Puede aparecer información fiscal en el resto de la página. Cierra la ventana al terminar.
+
+El panel derecho muestra la hora, las etapas y los estados HTTP, sin guardar las direcciones de sesión ni el contenido de los formularios. Un HTTP 200 de carga significa que se recibió una página. La descarga se confirma cuando aparece **Archivado** o **Ya archivado**. Un HTTP 500 durante el acceso deja el trámite para revisión y por sí solo no identifica la causa. Si falla la autenticación, la cola omite los demás trámites de ese RFC durante el lote y continúa con los otros RFC.
+
+**Pausar** interrumpe la automatización en el próximo paso disponible. Una solicitud ya enviada puede completarse y la sesión del SAT puede vencer. **Detener** cancela el resto del lote. Para interactuar directamente con el formulario utiliza **Semiautomática** desde la pantalla individual.
+
+### Acceso asistido para opinión 32-D y constancia fiscal
+
+1. En **Opinión 32-D** o **Constancia fiscal**, verifica el RFC y elige **Semiautomática → Descargar PDF**. Se necesita Chrome, Edge o Chromium de Playwright. ConXml abre una sesión temporal separada de tu perfil habitual e intenta completar el RFC en la página oficial de acceso.
+2. Inicia sesión directamente en el SAT. Introduce la contraseña y el CAPTCHA si se solicitan o selecciona e.firma y completa el acceso. En este modo ConXml no reutiliza la autorización de descarga de XML.
+3. ConXml intenta pulsar el botón de generación cuando está disponible y recibir el PDF. Si el portal muestra otro control, puedes pulsar el botón de generación o descarga en la misma ventana. El programa espera hasta cinco minutos. Cierra las ventanas de la sesión temporal para cancelar.
+4. Espera la confirmación de ConXml. Solo se archivan PDF de hasta 20 MiB con el trámite esperado y un RFC inequívoco en el texto de la primera página. El cliente se fija al comenzar la solicitud. No se guardan copias idénticas. El perfil temporal se elimina al finalizar normalmente.
+
+El trámite es interactivo y depende de la disponibilidad y el diseño del portal. Si no se recupera el PDF, usa **Portal del SAT** y luego **Importar PDF**. La revisión del texto no acredita autenticidad ni determina el sentido de la opinión. Los escaneos sin texto requieren reconocimiento previo.
+
+### Certificados digitales
+
+- **Certificados digitales**. Consulta el vencimiento de la e.firma guardada o importa certificados públicos en formato DER con extensión .cer. El cálculo usa la hora del equipo al entrar a la pantalla. Para consultar revocaciones o recuperar certificados usa **Recuperar en SAT**. Este módulo no requiere archivos .key ni contraseñas.
+
+**Abrir carpeta** muestra las copias locales en `clientes/<clave>/servicios/<RFC>/<trámite>` dentro de la ubicación de datos. Se conservan las versiones distintas. Protege esa carpeta como el resto del expediente fiscal.
+
+### Expediente fiscal automático
+
+1. En **Servicios → Expediente fiscal**, pulsa **Entrada fiscal**. Se abre la carpeta del mismo nombre dentro de la ubicación de datos de ConXml. Coloca ahí los PDF y certificados públicos `.cer` de tus clientes, directamente en esa carpeta. Conserva las llaves privadas fuera de la entrada.
+2. ConXml revisa la entrada al iniciar y cada minuto mientras está abierto. También puedes elegir **Procesar ahora** para reintentar los pendientes o **Importar archivos** para elegir un lote de otra ubicación. Las operaciones en curso pueden aplazar la revisión.
+3. Consulta **Resultados** para ver la última clasificación de cada archivo en la sesión, incluidos duplicados y motivos de rechazo. El número junto a **Expediente fiscal** indica pendientes. Si faltaba un cliente, registra su RFC y vuelve a procesar la entrada.
+4. Cada cliente ve su propio expediente. Busca por documento, periodo o nombre del archivo y abre la copia con doble clic. Para cambiar de expediente, cambia el cliente activo. El botón **Bóveda de XML** lleva a los comprobantes que ya administra ConXml.
+
+El expediente admite constancias y cédulas fiscales, opiniones 32-D, declaraciones, acuses, líneas de captura, comprobantes de pago, notificaciones, devoluciones, retenciones y certificados públicos. La clasificación de PDF se basa en frases reconocibles y un único RFC en el texto de la primera página. Se requiere una sola coincidencia entre los clientes activos. Revisa los resultados, especialmente si aparecen varios trámites en un documento. Los escaneos sin texto necesitan reconocimiento de texto previo.
+
+Las copias se organizan por RFC y categoría y, cuando se identifica el ejercicio y el periodo, por año y mes. La fecha de importación es independiente del periodo fiscal. ConXml conserva los originales y evita repetir copias idénticas. Al volver a iniciar puede identificar como duplicados los archivos ya procesados que continúen en la entrada. Los respaldos de ConXml excluyen los archivos `.cer` y las llaves privadas, por lo que debes conservar los certificados originales.
+
+### Vencimientos de e.firma y CSD
+
+En **Servicios → Vencimientos** se muestran todos los clientes activos. El monitor revisa el certificado público de la e.firma guardada y los certificados importados. Cada certificado se cuenta una sola vez por cliente. Los archivos importados aparecen como **Por identificar** hasta que selecciones la fila y pulses **Marcar e.firma** o **Marcar CSD**. La etiqueta se guarda localmente y no cambia el archivo. La fecha se vigila incluso sin etiqueta.
+
+Elige **Avisar desde** para ajustar el plazo de todo el despacho a 90, 60, 30, 15, 7 o 1 día. El valor inicial es 30 días. El número del menú suma los certificados ya vencidos y los que vencen dentro del plazo. Usa el filtro **Alertas** para verlos y selecciona una fila **Revisar** para consultar el problema detectado. El monitor se actualiza al entrar y cada minuto con ConXml abierto. No envía mensajes externos, consulta revocaciones ni renueva certificados.

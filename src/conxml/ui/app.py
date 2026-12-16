@@ -38,13 +38,24 @@ from conxml.ui.actualizaciones import Actualizaciones
 from conxml.ui.introduccion import primera_apertura, mostrar_introduccion
 from conxml.ui.ubicacion_datos import preparar_ubicacion
 
+TRAMITES = {
+    "cola_sat": "Cola de trámites",
+    "expediente": "Expediente fiscal",
+    "vencimientos": "Vencimientos",
+    "opinion": "Opinión 32-D",
+    "constancia": "Constancia fiscal",
+    "certificados": "Certificados digitales",
+}
+
 SECCIONES = [
     ("admin_xml", "COMPROBANTES", [
         ("descargas", "Descargas SAT"),
         ("admin40", "XML 4.0"),
         ("pagos", "Conciliación de pagos"),
         ("nomina", "Recibos de nómina"),
+        ("diot", "Reporte DIOT"),
     ]),
+    ("servicios", "SERVICIOS", list(TRAMITES.items())),
     ("sistema", "SISTEMA", [
         ("clientes", "Cambiar cliente"),
         ("ajustes", "Configuración"),
@@ -56,28 +67,35 @@ NOMBRE_ICONO = "logo_conxml"
 
 # Textos completos y breves del sidebar (compacto legible, no solo emojis).
 TEXTO_NAV_COMPLETO = {
+    **TRAMITES,
     "descargas": "Descargas SAT",
     "resumen": "Resumen",
     "admin40": "XML 4.0",
     "pagos": "Conciliación de pagos",
     "nomina": "Recibos de nómina",
+    "diot": "Reporte DIOT",
     "ajustes": "Configuración",
     "clientes": "Cambiar cliente",
     "boveda": "Bóveda de XML",
     "ayuda": "Ayuda",
 }
 TEXTO_NAV_BREVE = {
+    "cola_sat": "Trámites",
+    "expediente": "Expediente", "vencimientos": "Vigencias",
+    "opinion": "32-D", "constancia": "Constancia", "certificados": "Certificados",
     "descargas": "Descargas",
     "resumen": "Resumen",
     "admin40": "XML 4.0",
     "pagos": "Pagos",
     "nomina": "Nómina",
+    "diot": "DIOT",
     "ajustes": "Ajustes",
     "clientes": "Cliente",
     "boveda": "Bóveda",
     "ayuda": "Ayuda",
 }
 TITULO_GRUPO_COMPLETO = {
+    "servicios": "SERVICIOS",
     "admin_xml": "COMPROBANTES",
     "sistema": "SISTEMA",
 }
@@ -85,6 +103,23 @@ TITULO_GRUPO_BREVE = {
     "admin_xml": "XML",
     "sistema": "SISTEMA",
 }
+
+
+class LogoLateral(ctk.CTkImage):
+    """Escala el logotipo en el intérprete Tk dueño de esta ventana."""
+
+    def __init__(self, master, ruta):
+        self.master = master
+        with Image.open(ruta) as imagen:
+            super().__init__(light_image=imagen.copy(), size=(22, 22))
+        self._fotos = {}
+
+    def create_scaled_photo_image(self, widget_scaling, appearance_mode):
+        lado = max(1, round(22 * widget_scaling))
+        if lado not in self._fotos:
+            imagen = self.cget("light_image").resize((lado, lado), Image.Resampling.LANCZOS)
+            self._fotos[lado] = ImageTk.PhotoImage(imagen, master=self.master)
+        return self._fotos[lado]
 
 
 def _ruta_icono(extension: str) -> Path | None:
@@ -143,17 +178,13 @@ class ConXmlApp(ctk.CTkFrame):
         sesion = estado_local.cargar().get('sesion', {})
         self._detalles_visibles = sesion.get('detalles_visibles', False)
         # Estado adaptable (no recrea tablas ni pierde selección/datos).
+        self.avisos_fiscales = {}
         self._ancho_compacto = False
         self._alto_compacto = False
         self._detalles_ocultos_por_altura = False
         self._resize_after: str | None = None
         self._sidebar_visible = True
         self.cliente_actual: str | None = cliente_actual
-        if not self.cliente_actual and sesion.get('cliente'):
-            with Catalogo(self.db_path) as cat:
-                if cat.obtener_cliente(sesion['cliente']):
-                    self.cliente_actual = sesion['cliente']
-
         master.title("ConXml — Gestor CFDI")
         try:
             master.geometry(resp.geometria_inicial(master))
@@ -190,14 +221,7 @@ class ConXmlApp(ctk.CTkFrame):
         ruta_logo = _ruta_icono("png")
         if ruta_logo is not None:
             try:
-                imagen_logo = Image.open(ruta_logo)
-                # PhotoImage must belong to this Tk interpreter. CTkImage
-                # creates it lazily through the default interpreter, which
-                # breaks smoke tests that create and destroy multiple roots.
-                self._logo_lateral = ImageTk.PhotoImage(
-                    imagen_logo.resize((22, 22), Image.Resampling.LANCZOS),
-                    master=self._cabecera_lateral,
-                )
+                self._logo_lateral = LogoLateral(self._cabecera_lateral, ruta_logo)
             except Exception:
                 self._logo_lateral = None
         self._marca_lateral = ctk.CTkLabel(
@@ -342,6 +366,7 @@ class ConXmlApp(ctk.CTkFrame):
         self._pantallas["boveda"] = PantallaBoveda(self._contenido, self)
         self._pantallas["descargas"] = PantallaDescargas(self._contenido, self)
         # Las tablas administrativas se crean al abrir cada sección por primera vez.
+        self._pantallas.update(dict.fromkeys(TRAMITES))
         self._pantallas["admin40"] = None
         self._pantallas["pagos"] = None
         self._pantallas["nomina"] = None
@@ -369,6 +394,8 @@ class ConXmlApp(ctk.CTkFrame):
         master.bind("<Escape>", self._restaurar_tabla)
         self._poll_after = self.after(80, self._procesar_cola)
         self._pantalla_actual: ctk.CTkFrame | tk.Frame | None = None
+        from conxml.ui.control_fiscal import ControlFiscal
+        self.control_fiscal = ControlFiscal(self)
         clave_inicial = sesion.get('pantalla', 'resumen')
         if clave_inicial not in self._pantallas or clave_inicial == 'clientes':
             clave_inicial = 'resumen'
@@ -409,6 +436,13 @@ class ConXmlApp(ctk.CTkFrame):
                       fg_color=th.PRIMARIO, hover_color=th.PRIMARIO_HOVER,
                       font=(th.FUENTE, th.TAM_BODY), height=38).pack(padx=28, pady=24, anchor="w")
         ventana.after(100, ventana.lift)
+
+    def actualizar_avisos_fiscales(self):
+        etiquetas = TEXTO_NAV_BREVE if self._ancho_compacto else TEXTO_NAV_COMPLETO
+        for clave, cantidad in self.avisos_fiscales.items():
+            texto = etiquetas[clave] + (f" ({cantidad})" if cantidad else "")
+            if self._botones[clave].cget("text") != texto:
+                self._botones[clave].configure(text=texto)
 
     def _crear_boton_nav(self, parent, texto: str, comando) -> ctk.CTkButton:
         boton = ctk.CTkButton(
@@ -465,6 +499,23 @@ class ConXmlApp(ctk.CTkFrame):
         pantalla = self._pantallas.get(clave)
         if pantalla is not None:
             return pantalla
+        if clave == "cola_sat":
+            from conxml.ui.pantalla_cola import PantallaCola
+            self._pantallas[clave] = PantallaCola(self._contenido, self)
+            return self._pantallas[clave]
+        if clave in ("expediente", "vencimientos"):
+            from conxml.ui.pantalla_fiscal import PantallaExpediente, PantallaVencimientos
+            clase = PantallaExpediente if clave == "expediente" else PantallaVencimientos
+            self._pantallas[clave] = clase(self._contenido, self)
+            return self._pantallas[clave]
+        if clave in TRAMITES:
+            from conxml.ui.pantalla_servicios import PantallaServicio
+            self._pantallas[clave] = PantallaServicio(self._contenido, self, clave)
+            return self._pantallas[clave]
+        if clave == "diot":
+            from conxml.ui.pantalla_diot import PantallaDiot
+            self._pantallas[clave] = PantallaDiot(self._contenido, self)
+            return self._pantallas[clave]
         modos = {
             "admin40": MODO_CFDI40,
             "pagos": MODO_PAGOS,
@@ -683,6 +734,7 @@ class ConXmlApp(ctk.CTkFrame):
                     boton.configure(text=texto)
                 except Exception:
                     pass
+        self.actualizar_avisos_fiscales()
         for clave_grupo, grupo in self._grupos.items():
             titulo = (TITULO_GRUPO_BREVE if compacto else TITULO_GRUPO_COMPLETO).get(
                 clave_grupo, grupo.get("titulo", clave_grupo)
@@ -888,6 +940,18 @@ class ConXmlApp(ctk.CTkFrame):
         raiz._conxml_app = ConXmlApp(raiz)
 
 
+def _seleccionar_al_iniciar(raiz, abrir_programa):
+    raiz.title("ConXml — Seleccionar cliente")
+    resp.ajustar_dialogo(raiz, raiz, 920, 520, (640, 460))
+    raiz.protocol("WM_DELETE_WINDOW", raiz.destroy)
+    selector = PantallaClientes(
+        raiz, app=None, on_selected=abrir_programa, db_path=Config().db_path
+    )
+    selector.pack(fill="both", expand=True)
+    selector.al_mostrar()
+    raiz._selector_inicial = selector
+
+
 def main() -> None:
     registrar_inicio("GUI")
     logger = logging.getLogger("conxml")
@@ -977,27 +1041,8 @@ def main() -> None:
             raiz._conxml_app = ConXmlApp(raiz, cliente_actual=clave)
 
         def continuar_inicio() -> None:
-            logger.info("Consultando cliente de inicio")
-            cliente = estado_local.cargar().get('sesion', {}).get('cliente')
-            with Catalogo(Config().db_path) as catalogo:
-                existe = bool(cliente and catalogo.obtener_cliente(cliente))
-            if existe:
-                logger.info("Cliente guardado encontrado; abriendo interfaz principal")
-                abrir_programa(cliente)
-            else:
-                logger.info("Sin cliente de inicio; mostrando selector en ventana principal")
-                raiz.title("ConXml — Seleccionar cliente")
-                resp.ajustar_dialogo(raiz, raiz, 920, 520, (640, 460))
-                raiz.protocol("WM_DELETE_WINDOW", raiz.destroy)
-                selector = PantallaClientes(
-                    raiz, app=None, on_selected=abrir_programa, db_path=Config().db_path
-                )
-                selector.pack(fill="both", expand=True)
-                selector.al_mostrar()
-                raiz._selector_inicial = selector
+            _seleccionar_al_iniciar(raiz, abrir_programa)
 
-        from conxml.monitoreo import MonitoringController
-        raiz._monitor_controller = MonitoringController(raiz)
         from conxml.ui.licencias import LicenseView
         raiz._license_view = LicenseView(raiz, lambda: primera_apertura(raiz, continuar_inicio))
         logger.info("Iniciando ciclo de eventos de Tk")
@@ -1011,10 +1056,6 @@ def main() -> None:
         from conxml.licensing_client import _client
         if _client:
             _client.close()
-        if 'raiz' in locals():
-            controller = getattr(raiz, '_monitor_controller', None)
-            if controller:
-                controller.close(wait=1)
 
 
 def _mostrar_selector_clientes(parent, on_selected, db_path, on_close=None):

@@ -32,6 +32,7 @@ def catalogo(tmp_path):
         "egreso_nota_credito.xml",
     ]:
         shutil.copy2(FIXTURES / nombre, carpeta / nombre)
+    lib.crear_cliente("1", "1", "EKU9003173C9")
     importar_carpeta(lib, carpeta, "1")
     for fila in lib.consulta():
         estado = "Cancelado" if fila["tipo_comprobante"] == "E" else "Vigente"
@@ -94,10 +95,12 @@ def test_listado_filtro_por_cliente(tmp_path):
     c1 = tmp_path / "c1"
     c1.mkdir(parents=True, exist_ok=True)
     shutil.copy2(FIXTURES / "ingreso_iva.xml", c1 / "ingreso_iva.xml")
+    catalogo.crear_cliente("1", "1", "EKU9003173C9")
     importar_carpeta(catalogo, c1, "1")
     c2 = tmp_path / "c2"
     c2.mkdir(parents=True, exist_ok=True)
     shutil.copy2(FIXTURES / "ingreso_descuento.xml", c2 / "ingreso_descuento.xml")
+    catalogo.crear_cliente("2", "2", "EKU9003173C9")
     importar_carpeta(catalogo, c2, "2")
 
     destino = exportar_listado(catalogo, tmp_path / "listado2.xlsx", cliente="2")

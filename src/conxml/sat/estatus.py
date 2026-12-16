@@ -59,11 +59,19 @@ def consultar_lote(
     config = config or ConfigLote()
     # Materializar antes de crear hilos: SQLite se consulta y escribe únicamente
     # desde el hilo dueño del catálogo. Un conjunto vacío no valida todo.
-    registros = [
-        {clave: fila[clave] for clave in ("uuid", "emisor_rfc", "receptor_rfc", "total")}
-        for fila in catalogo.consulta(cliente=cliente, sin_estatus=not force)
-        if uuids is None or fila["uuid"] in uuids
-    ]
+    registros = []
+    where, params = catalogo._filtros_consulta(cliente=cliente, sin_estatus=not force)
+    sql = "SELECT uuid, emisor_rfc, receptor_rfc, total FROM comprobantes" + where
+    cursor = catalogo.conn.cursor()
+    cursor.row_factory = sqlite3.Row
+    if uuids is None:
+        registros.extend(cursor.execute(sql, params))
+    else:
+        ids = sorted(uuids)
+        for inicio in range(0, len(ids), 500):
+            lote = ids[inicio:inicio + 500]
+            marcas = ",".join("?" for _ in lote)
+            registros.extend(cursor.execute(sql + f" AND uuid IN ({marcas})", [*params, *lote]))
     total = len(registros)
     resultado = ResultadoLote()
     for indice, (fila, estatus_sat, error) in enumerate(_consultar_registros(registros, config), start=1):
@@ -132,10 +140,10 @@ def _consultar_registros(registros, config):
                 while futuros:
                     terminados, futuros = wait(futuros, return_when=FIRST_COMPLETED)
                     for futuro in terminados:
-                        yield futuro.result()
                         fila = next(pendientes, None)
                         if fila is not None:
                             futuros.add(executor.submit(consultar_fila, fila))
+                        yield futuro.result()
     finally:
         for sesion in sesiones:
             sesion.close()

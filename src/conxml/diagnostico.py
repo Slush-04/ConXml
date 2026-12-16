@@ -22,19 +22,25 @@ from conxml.config import Config
 _INICIALIZADO = False
 _RUTA_LOG_CONFIGURADA: Path | None = None
 _PATRONES_SECRETOS = [
-    re.compile(r"(password|contrase[ñn]a|token|secret|clave|llave|authorization)\s*[:=]\s*['\"]?([^'\"\s&]+)", re.IGNORECASE),
-    re.compile(r"Bearer\s+([a-zA-Z0-9_\-\.]+)", re.IGNORECASE),
+    re.compile(r"(Bearer)\s+[^\s,;'\"]+", re.IGNORECASE),
+    re.compile(
+        r"""(password|contrase[ñn]a|token|secret|clave|llave|authorization|license_key|activation_code)["']?\s*[:=]\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s&,;]+)""",
+        re.IGNORECASE,
+    ),
 ]
+
+
+class FormatoSeguro(logging.Formatter):
+    def format(self, record):
+        return sanitizar_texto(super().format(record))
 
 
 class FiltroSanitizacion(logging.Filter):
     """Oculta credenciales y tokens accidentales en mensajes de registro."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, str):
-            record.msg = sanitizar_texto(record.msg)
-        if record.args:
-            record.args = tuple(sanitizar_texto(str(a)) if isinstance(a, str) else a for a in record.args)
+        record.msg = sanitizar_texto(record.getMessage())
+        record.args = ()
         return True
 
 
@@ -77,7 +83,7 @@ def configurar_registro() -> logging.Logger:
     logger.setLevel(logging.INFO)
     logger.propagate = False
     filtro = FiltroSanitizacion()
-    formato = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    formato = FormatoSeguro("%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 
     try:
         handler_archivo = logging.handlers.RotatingFileHandler(

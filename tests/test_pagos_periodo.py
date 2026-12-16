@@ -52,11 +52,13 @@ def test_boveda_busca_fecha_pago_fuera_de_carpetas_y_filtra_cada_pago(tmp_path, 
     assert seleccionar_xmls(config, "A", "Emitidos", anio, mes) == []
     seleccion = seleccionar_xmls(config, "A", "Emitidos", anio, mes, por_fecha_pago=True)
     assert len(seleccion) == 1
-    assert seleccion[0].parent.name == emision[5:7]
+    assert seleccion[0].parent.name.startswith(f"{int(emision[5:7])}. ")
     assert seleccionar_xmls(config, "A", "Recibidos", anio, mes, por_fecha_pago=True) == []
     anios, meses = periodos_disponibles(config, "A", por_fecha_pago=True)
     assert anio in anios and mes in meses
     with Catalogo(config.db_path) as cat:
+        cat.crear_cliente("A", "A", "EKU9003173C9")
+        cat.crear_cliente("B", "B", "COSC8001137TA")
         resultado = importar_carpetas(cat, seleccion, "A")
         importar_carpetas(cat, seleccion, "B")
         cat.guardar_seleccion_boveda("A", resultado.uuids, periodo_pago=(anio, mes))
@@ -89,6 +91,7 @@ def test_boveda_busca_fecha_pago_fuera_de_carpetas_y_filtra_cada_pago(tmp_path, 
 def test_rango_fecha_pago_incluye_fin_del_dia_sin_usar_emision(tmp_path):
     archivo = crear_rep(tmp_path / "origen")
     with Catalogo(tmp_path / "cat.db") as cat:
+        cat.crear_cliente("A", "A", "EKU9003173C9")
         res = importar_carpetas(cat, [archivo, FIXTURES / "pago_rep_basico.xml"], "A")
         cat.guardar_seleccion_boveda("A", res.uuids)
         rango = dict(desde_pago="2026-11-01", hasta_pago="2026-11-30")
@@ -104,6 +107,7 @@ def test_rango_fecha_pago_incluye_fin_del_dia_sin_usar_emision(tmp_path):
 def test_factura_ppd_se_consulta_por_pago_relacionado_aunque_se_emita_antes(tmp_path):
     archivo = crear_rep(tmp_path / "origen")
     with Catalogo(tmp_path / "cat.db") as cat:
+        cat.crear_cliente("A", "A", "EKU9003173C9")
         res = importar_carpetas(cat, [archivo, FIXTURES / "ingreso_traslados_mult.xml"], "A")
         cat.guardar_seleccion_boveda("A", res.uuids)
         rango = dict(desde_pago="2026-11-01", hasta_pago="2026-11-30")
@@ -176,22 +180,26 @@ def test_ui_boveda_y_todas_las_vistas_respetan_periodo_del_pago(tmp_path, monkey
         boveda = PantallaBoveda(root, app)
         for clave, modo in (("admin40", "cfdi40"), ("pagos", "pagos"), ("nomina", "nomina")):
             app._pantallas[clave] = PantallaAdministracion(root, app, modo)
+        with Catalogo(app.db_path) as cat:
+            cat.crear_cliente("A", "A", "EKU9003173C9")
         archivo = crear_rep(tmp_path / "origen")
         copiar_xmls(archivo.parent, Config(), "A", "EKU9003173C9")
         boveda._cliente_preparado = "A"
-        boveda._fecha_base.set("Fecha de pago (REP)")
         boveda._anio.set("2026")
-        boveda._mes.set("11-Nov")
+        boveda._mes.set("12-Dic")
         boveda._actualizar_lista()
         esperar(root, lambda: not boveda._trabajos_carga and boveda._lote_lista is None)
         assert len(boveda._archivos_actuales) == 1
         boveda._cargar_seleccion()
         visor = app._pantallas["pagos"]
         esperar(root, lambda: all(not p._tabla_trabajos and p._lote_presentacion is None for p in app._pantallas.values()))
-        visor._criterio_busqueda.set("Fecha")
-        visor._cambiar_criterio_busqueda("Fecha", programar=False)
+        with Catalogo(app.db_path) as cat:
+            cat.guardar_seleccion_boveda("A", [])
+        visor._criterio_busqueda.set("Fecha de pago")
+        visor._cambiar_criterio_busqueda("Fecha de pago", programar=False)
         visor._fecha.set("01/11/26")
         visor._fecha_hasta.set("30/11/26")
+        visor._aplicar_filtros()
         for vista, titulo in VISTAS_PAGOS:
             visor._cambiar_vista(titulo)
             esperar(root, lambda: not visor._tabla_trabajos and visor._lote_presentacion is None)

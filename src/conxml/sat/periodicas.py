@@ -9,6 +9,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from tzlocal import get_localzone
+
 from conxml import estado_local
 from conxml.catalog.db import Catalogo
 from conxml.config import Config
@@ -22,36 +24,41 @@ DIAS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Doming
 
 def plan_predeterminado() -> dict:
     return {
-        'activo': False, 'zona': 'America/Merida', 'dias_xml': 7,
+        'activo': False, 'zona': get_localzone().key,
         'direccion': 'Ambos', 'tipo': '',
-        'solicitar': {'frecuencia': 'Semanal', 'cada': 1, 'dia': 4, 'hora': '16:00'},
-        'revisar': {'frecuencia': 'Semanal', 'cada': 1, 'dia': 0, 'hora': '08:00'},
+        'solicitar': {'frecuencia': 'Semanal', 'hora': '16:00'},
+        'revisar': {'cada': 1, 'inicio': '08:00', 'fin': '17:00'},
     }
 
 
 def planes(config: Config) -> dict:
     datos = estado_local.cargar(config.preferencias_path).get('sat_periodico', {})
-    return datos if isinstance(datos, dict) else {}
+    if not isinstance(datos, dict):
+        return {}
+    for plan in datos.values():
+        plan['zona'] = get_localzone().key
+        if 'dias_xml' in plan:
+            del plan['dias_xml']
+            plan['solicitar'].pop('cada', None)
+            plan['solicitar'].pop('dia', None)
+            plan['revisar'] = plan_predeterminado()['revisar']
+    return datos
 
 
 def validar_plan(plan: dict) -> None:
-    try:
-        ZoneInfo(plan['zona'])
-    except KeyError as exc:
-        raise ValueError('Escribe una zona horaria válida, por ejemplo America/Merida.') from exc
-    if not 1 <= int(plan['dias_xml']) <= 31:
-        raise ValueError('El período debe abarcar entre 1 y 31 días completos.')
+    ZoneInfo(plan['zona'])
     if plan['direccion'] not in ('Emitidos', 'Recibidos', 'Ambos') or plan['tipo'] not in ('', 'I', 'E', 'T', 'N', 'P'):
         raise ValueError('Revisa dirección y tipo de comprobante.')
-    for tarea in ('solicitar', 'revisar'):
-        horario = plan[tarea]
-        if horario['frecuencia'] not in ('Diario', 'Semanal') or not 1 <= int(horario['cada']) <= 52:
-            raise ValueError('Elige una frecuencia diaria o semanal, con intervalo de 1 a 52.')
-        if not 0 <= int(horario['dia']) <= 6:
-            raise ValueError('El día de la semana no es válido.')
-        hora = time.fromisoformat(horario['hora'])
-        if hora.second or hora.microsecond or hora.tzinfo or len(horario['hora']) != 5:
-            raise ValueError('Escribe la hora en formato de 24 horas: HH:MM.')
+    envio, revision = plan['solicitar'], plan['revisar']
+    if envio['frecuencia'] not in ('Diario', 'Semanal', 'Mensual'):
+        raise ValueError('Selecciona la frecuencia de envío.')
+    if revision['cada'] not in (1, 2, 3):
+        raise ValueError('Elige un intervalo de 1, 2 o 3 horas.')
+    for valor in (envio['hora'], revision['inicio'], revision['fin']):
+        if time.fromisoformat(valor).strftime('%H:%M') != valor:
+            raise ValueError('Usa el formato de 24 horas HH:MM.')
+    if revision['inicio'] >= revision['fin']:
+        raise ValueError('La hora final debe ser posterior al inicio de la revisión.')
 
 
 def guardar_plan(config: Config, cliente: str, plan: dict) -> None:
@@ -61,43 +68,61 @@ def guardar_plan(config: Config, cliente: str, plan: dict) -> None:
     nuevo = json.loads(json.dumps(plan))
     # Cambiar un horario establece un nuevo punto de inicio: no ejecuta
     # solicitudes retroactivas al guardar la configuración.
-    claves = ('zona', 'solicitar', 'revisar', 'dias_xml', 'direccion', 'tipo')
+    claves = ('zona', 'solicitar', 'revisar', 'direccion', 'tipo')
     conservar = anterior.get('activo') and plan.get('activo') and all(anterior.get(k) == plan.get(k) for k in claves)
     nuevo['desde'] = anterior['desde'] if conservar else datetime.now(timezone.utc).isoformat()
     datos[cliente] = nuevo
     estado_local.guardar({'sat_periodico': datos}, config.preferencias_path)
 
 
-def ocurrencia(plan: dict, tarea: str, ahora: datetime) -> datetime | None:
-    zona = ZoneInfo(plan['zona'])
-    ahora = ahora.astimezone(zona)
-    inicio = datetime.fromisoformat(plan['desde']).astimezone(zona)
+def _horarios(plan: dict, tarea: str, fecha: date):
     horario = plan[tarea]
-    cada = int(horario['cada'])
-    if horario['frecuencia'] == 'Diario':
-        diferencia = (ahora.date() - inicio.date()).days
-        fecha = inicio.date() + timedelta(days=(diferencia // cada) * cada)
-        paso = timedelta(days=cada)
-    else:
-        lunes = inicio.date() - timedelta(days=inicio.weekday())
-        diferencia = (ahora.date() - lunes).days // 7
-        fecha = lunes + timedelta(weeks=(diferencia // cada) * cada, days=int(horario['dia']))
-        paso = timedelta(weeks=cada)
-    instante = datetime.combine(fecha, time.fromisoformat(horario['hora']), zona)
-    if instante > ahora:
-        instante -= paso
-    return instante if instante >= inicio else None
+    zona = ZoneInfo(plan['zona'])
+    if tarea == 'revisar':
+        candidato = datetime.combine(fecha, time.fromisoformat(horario['inicio']), zona)
+        fin = datetime.combine(fecha, time.fromisoformat(horario['fin']), zona)
+        while candidato <= fin:
+            yield candidato
+            candidato += timedelta(hours=horario['cada'])
+        return
+    frecuencia = horario['frecuencia']
+    if (frecuencia == 'Diario' or (frecuencia == 'Semanal' and fecha.weekday() == 0)
+            or (frecuencia == 'Mensual' and fecha.day == 2)):
+        yield datetime.combine(fecha, time.fromisoformat(horario['hora']), zona)
+
+
+def ocurrencia(plan: dict, tarea: str, ahora: datetime) -> datetime | None:
+    ahora = ahora.astimezone(ZoneInfo(plan['zona']))
+    inicio = datetime.fromisoformat(plan['desde'])
+    if tarea == 'revisar':
+        # Solo los turnos del minuto actual. Nunca recuperar revisiones fuera de horario.
+        inicio = max(inicio, ahora.replace(second=0, microsecond=0))
+    dias = 1 if tarea == 'revisar' or plan['solicitar']['frecuencia'] == 'Diario' else 32
+    for retroceso in range(dias):
+        fecha = ahora.date() - timedelta(days=retroceso)
+        for instante in _horarios(plan, tarea, fecha):
+            if inicio <= instante <= ahora:
+                return instante
+    return None
 
 
 def proximas(plan: dict, tarea: str, ahora: datetime | None = None) -> datetime:
     ahora = (ahora or datetime.now(timezone.utc)).astimezone(ZoneInfo(plan['zona']))
-    horario = plan[tarea]
-    # La búsqueda por días mantiene la alineación de intervalos con 'desde'.
-    for dias in range(370):
-        candidato = datetime.combine(ahora.date() + timedelta(days=dias), time.fromisoformat(horario['hora']), ahora.tzinfo)
-        if candidato > ahora and ocurrencia(plan, tarea, candidato) == candidato:
-            return candidato
+    for dias in range(32):
+        for instante in _horarios(plan, tarea, ahora.date() + timedelta(days=dias)):
+            if instante > ahora:
+                return instante
     raise ValueError('No se pudo calcular el próximo horario.')
+
+
+def periodo(frecuencia: str, fecha: date) -> tuple[date, date]:
+    if frecuencia == 'Diario':
+        return fecha, fecha
+    if frecuencia == 'Semanal':
+        lunes = fecha - timedelta(days=fecha.weekday())
+        return lunes - timedelta(days=7), lunes - timedelta(days=1)
+    ultimo = fecha.replace(day=1) - timedelta(days=1)
+    return ultimo.replace(day=1), ultimo
 
 
 @contextmanager
@@ -130,8 +155,8 @@ def bloqueo(config: Config):
 
 
 def _solicitar(sat, cat: Catalogo, cliente: str, rfc: str, plan: dict, instante: datetime) -> int:
-    final = instante.date() - timedelta(days=1)
-    inicial = final - timedelta(days=int(plan['dias_xml']) - 1)
+    frecuencia = plan['solicitar']['frecuencia']
+    inicial, final = periodo(frecuencia, instante.date())
     direcciones = ('Emitidos', 'Recibidos') if plan['direccion'] == 'Ambos' else (plan['direccion'],)
     cantidad = 0
     for direccion in direcciones:
@@ -143,7 +168,8 @@ def _solicitar(sat, cat: Catalogo, cliente: str, rfc: str, plan: dict, instante:
         if repetida:
             continue
         filtro = FiltroDescarga(rfc=rfc, direccion=direccion, fecha_inicial=inicial,
-                                fecha_final=final, tipo_comprobante=plan['tipo'])
+                                fecha_final=final, tipo_comprobante=plan['tipo'],
+                                hora_final=instante.time() if frecuencia == 'Diario' else None)
         filtro.validar()
         respuesta = sat.solicitar(filtro)
         if not respuesta.id_solicitud:
@@ -157,6 +183,14 @@ def _solicitar(sat, cat: Catalogo, cliente: str, rfc: str, plan: dict, instante:
         cat.commit()
         cantidad += 1
     return cantidad
+
+
+def pendientes_periodicas(cat: Catalogo, cliente: str, rfc: str) -> list[dict]:
+    return [dict(fila) for fila in cat.conn.execute(
+        'SELECT s.* FROM solicitudes_descarga s JOIN sat_solicitudes_periodicas p ON p.id_sat=s.id_sat '
+        'WHERE s.cliente=? AND s.rfc=? AND s.recuperado=0 AND s.estado IN (1,2,3) ORDER BY s.actualizada_en',
+        (cliente, rfc),
+    )]
 
 
 def ejecutar_pendientes(config: Config, ahora: datetime | None = None, *, firma=cargar_firma, fabrica_sat=ClienteDescargaSAT) -> list[dict]:
@@ -188,6 +222,10 @@ def ejecutar_pendientes(config: Config, ahora: datetime | None = None, *, firma=
                     instante = ocurrencia(plan, tarea, ahora)
                     if instante is None:
                         continue
+                    if tarea == 'revisar':
+                        filas = pendientes_periodicas(cat, cliente, detalle['rfc'])
+                        if not filas:
+                            continue
                     require_access()  # La tarea previa termina; no iniciar otra tras el vencimiento.
                     clave = instante.astimezone(timezone.utc).isoformat()
                     # INSERT OR IGNORE es la exclusión definitiva entre ejecuciones.
@@ -203,10 +241,12 @@ def ejecutar_pendientes(config: Config, ahora: datetime | None = None, *, firma=
                         fiel = firma(config, cliente, detalle['rfc'])
                         sat = fabrica_sat(fiel)
                         if tarea == 'solicitar':
-                            cantidad = _solicitar(sat, cat, cliente, detalle['rfc'], plan, instante)
+                            corte = instante
+                            if plan['solicitar']['frecuencia'] == 'Diario':
+                                corte = ahora.astimezone(instante.tzinfo)
+                            cantidad = _solicitar(sat, cat, cliente, detalle['rfc'], plan, corte)
                             mensaje = f'{cantidad} solicitudes enviadas.'
                         else:
-                            filas = [dict(f) for f in cat.solicitudes_descarga_pendientes({detalle['rfc']}) if f['cliente'] == cliente]
                             recuperadas = 0
                             for datos in filas:
                                 resultado = procesar_solicitud(sat, config.db_path, datos, config, modo='organizado')

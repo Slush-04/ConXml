@@ -1,8 +1,7 @@
 """Política incluida en el paquete. No se lee desde datos, backups ni variables de entorno.
 
-Las ediciones anteriores y la edición de desarrollo quedan exentas. Para distribuir
-una prueba se cambia MODE, SERVICE_URL y TRUSTED_KEYS en el proceso de compilación.
-Una prueba mal configurada falla cerrada; nunca vuelve al modo de desarrollo.
+Este archivo solo se usa al ejecutar desde fuentes. El empaquetado exige una
+política trial o commercial, comprobada en los dos ejecutables.
 """
 MODE = 'development'
 SERVICE_URL = ''

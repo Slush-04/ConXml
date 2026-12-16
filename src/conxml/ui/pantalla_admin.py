@@ -788,7 +788,7 @@ class PantallaAdministracion(ctk.CTkFrame):
             titulo = "Conciliación de pagos"
             subtitulo = (
                 "Consulta los complementos de pago (REP) seleccionados desde la Bóveda, "
-                "filtra por Fecha de pago, valida el estatus y exporta la conciliación."
+                "elige Fecha de pago y define un rango para buscar en todo el catálogo del cliente."
             )
         else:
             titulo = "Recibos de Nómina"
@@ -830,10 +830,11 @@ class PantallaAdministracion(ctk.CTkFrame):
             selector_busqueda, text="Buscar por", text_color=th.TEXTO,
             font=(th.FUENTE, th.TAM_BODY, "bold"), anchor="w",
         ).grid(row=0, column=0, padx=(0, 10), sticky="w")
+        fecha_label = "Fecha de pago" if self.modo == MODO_PAGOS else "Fecha"
         self._combo_busqueda = ctk.CTkComboBox(
             selector_busqueda, variable=self._criterio_busqueda,
-            values=["UUID", "RFC", "Serie", "Folio", "Fecha", "Monto"],
-            command=self._cambiar_criterio_busqueda, width=115, height=30,
+            values=["UUID", "RFC", "Serie", "Folio", fecha_label, "Monto"],
+            command=self._cambiar_criterio_busqueda, width=150, height=30,
         )
         self._combo_busqueda.grid(row=0, column=1, sticky="w")
         campos = ctk.CTkFrame(busqueda, fg_color="transparent")
@@ -875,7 +876,7 @@ class PantallaAdministracion(ctk.CTkFrame):
         self._monto.grid(row=0, column=0, sticky="ew")
         self._monto.bind("<KeyRelease>", lambda _event: self._programar_carga_filtrada())
         self._monto.bind("<Return>", lambda _event: self._cargar_tabla())
-        self._campos_por_criterio["Fecha"] = self._campo_rango_fecha
+        self._campos_por_criterio[fecha_label] = self._campo_rango_fecha
         self._campos_por_criterio["Monto"] = self._monto
         self._cambiar_criterio_busqueda("UUID", programar=False)
 
@@ -1044,7 +1045,7 @@ class PantallaAdministracion(ctk.CTkFrame):
             criterio = next((
                 nombre for nombre, clave in (
                     ("UUID", "uuid"), ("RFC", "rfc"), ("Serie", "serie"),
-                    ("Folio", "folio"), ("Fecha", "fecha"), ("Monto", "monto"),
+                    ("Folio", "folio"), (fecha_label, "fecha"), ("Monto", "monto"),
                 ) if filtros_sesion.get(clave)
             ), "UUID")
         self._criterio_busqueda.set(criterio)
@@ -1351,7 +1352,7 @@ class PantallaAdministracion(ctk.CTkFrame):
 
     def _capturar_filtros(self) -> dict:
         return {
-            "criterio": self._criterio_busqueda.get(),
+            "criterio": self._criterio_busqueda.get().replace("Fecha de pago", "Fecha"),
             "campos": {clave: entrada.get().strip() for clave, entrada in self._filtros.items()},
             "desde": self._fecha.get().strip(),
             "hasta": self._fecha_hasta.get().strip(),
@@ -1389,7 +1390,7 @@ class PantallaAdministracion(ctk.CTkFrame):
 
     def _hay_busqueda_activa(self) -> bool:
         criterio = self._criterio_busqueda.get()
-        if criterio == "Fecha":
+        if criterio in ("Fecha", "Fecha de pago"):
             return bool(self._fecha.get().strip() or self._fecha_hasta.get().strip())
         if criterio == "Monto":
             return bool(self._monto.get().strip())
@@ -1468,7 +1469,8 @@ class PantallaAdministracion(ctk.CTkFrame):
 
     def _run_leer(self, carpetas: list[Path], cliente: str, limpiar_antes: bool):
         with Catalogo(self.app.db_path) as catalogo:
-            return importar_carpetas(catalogo, carpetas, cliente, limpiar_antes=limpiar_antes)
+            return importar_carpetas(catalogo, carpetas, cliente, limpiar_antes=limpiar_antes,
+                                     cliente_actual=lambda: self.app.cliente_actual, copiar_a=Config())
 
     def _presentar_leer(self, res) -> None:
         self._cargar_tabla()

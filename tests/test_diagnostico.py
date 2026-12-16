@@ -64,3 +64,17 @@ def test_excepthook_captura_y_registra(tmp_path, monkeypatch):
     contenido = ruta.read_text(encoding="utf-8")
     assert "Excepción no manejada:" in contenido
     assert "ValueError: Error de prueba no manejado" in contenido
+
+
+def test_registro_protege_argumentos_y_excepciones():
+    from conxml.diagnostico import FormatoSeguro
+    try:
+        raise ValueError('{"license_key":"codigo temporal"}')
+    except ValueError:
+        registro = logging.LogRecord("prueba", logging.ERROR, "local", 1,
+                                     "Authorization: Bearer %s", ("credencial-local",), sys.exc_info())
+    FiltroSanitizacion().filter(registro)
+    mensaje = FormatoSeguro().format(registro)
+    assert "credencial-local" not in mensaje
+    assert "codigo temporal" not in mensaje
+    assert "ValueError" in mensaje

@@ -140,8 +140,13 @@ class LectorVisor:
             'WHERE s.cliente=? AND EXISTS '
             '(SELECT 1 FROM comprobantes_clientes cc WHERE cc.uuid=c.uuid AND cc.cliente=?)'
         )
+        if q.rango_pago():
+            activos = (f'SELECT {cols} FROM comprobantes_clientes s JOIN comprobantes c ON c.uuid=s.uuid '
+                       'WHERE s.cliente=?')
+            self.params.pop()
         pagos_where, pagos_params = self.cat._filtros_pagos(q.cliente, True, **q.rango_pago())
         self.params += pagos_params
+        self._cte_count = len(self.params)
         self.cte = ('WITH activos' + as_cte + '(' + activos + '), pagos_activos' + as_cte
                     + '(SELECT p.* FROM pagos p JOIN comprobantes c ON c.uuid=p.comprobante_uuid'
                     + pagos_where + ') ')
@@ -325,7 +330,7 @@ class LectorVisor:
         return encontrados
 
     def _num_params_cte(self):
-        return 3 + len(self.cat._filtros_pagos(self.q.cliente, True, **self.q.rango_pago())[1])
+        return self._cte_count
 
     def resumen(self):
         if self.q.modo == 'pagos':

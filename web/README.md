@@ -31,7 +31,7 @@ windows: {
 
 Si usas una ruta relativa, crea `web/downloads/` y coloca ahí el archivo. También puedes indicar la URL HTTPS de una descarga publicada. La versión de cada paquete se configura por separado de `projectVersion`.
 
-No se incluyen los binarios existentes en `dist/`: los paquetes locales revisados son 0.2.25, mientras que el código actual es 0.2.31. Así se evita presentar un paquete anterior como si fuera la versión actual.
+No se incluyen los binarios existentes en `dist/`: los paquetes locales revisados son 0.2.25, mientras que el código actual es 0.2.32. Así se evita presentar un paquete anterior como si fuera la versión actual.
 
 Para el alojamiento nuevo se recomiendan enlaces HTTPS a los instaladores firmados
 en un destino público separado. El ZIP de la web descrito a continuación no incluye

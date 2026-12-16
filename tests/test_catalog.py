@@ -23,6 +23,7 @@ XMLS_VALIDOS = [
 @pytest.fixture()
 def catalogo(tmp_path):
     lib = Catalogo(tmp_path / "catalogo.db")
+    lib.crear_cliente("1", "1", "EKU9003173C9")
     yield lib
     lib.close()
 
@@ -138,12 +139,12 @@ def test_filtros_por_cliente_y_periodo(catalogo, tmp_path):
 def test_clientes_editables_y_filtros_de_identificacion(catalogo, tmp_path):
     carpeta = tmp_path / "cliente1"
     _copiar("ingreso_iva.xml", carpeta)
-    importar_carpeta(catalogo, carpeta, "CLI-1")
+    importar_carpeta(catalogo, carpeta, "1")
 
     detalle = catalogo.clientes_detalle()
-    assert [fila["clave"] for fila in detalle] == ["CLI-1"]
-    catalogo.actualizar_cliente("CLI-1", "Cliente de prueba", "AAA010101AAA")
-    assert catalogo.obtener_cliente("CLI-1")["nombre"] == "Cliente de prueba"
+    assert [fila["clave"] for fila in detalle] == ["1"]
+    catalogo.actualizar_cliente("1", "Cliente de prueba", "AAA010101AAA")
+    assert catalogo.obtener_cliente("1")["nombre"] == "Cliente de prueba"
 
     assert len(list(catalogo.consulta(uuid="123E4567"))) == 1
     assert len(list(catalogo.consulta(rfc="EKU900317"))) == 1
@@ -170,6 +171,8 @@ def test_comprobante_sin_timbre_se_registra_como_error(catalogo, tmp_path):
 
 
 def test_xml_existente_se_vincula_a_otro_cliente_sin_duplicar(catalogo):
+    catalogo.crear_cliente("original", "original", "EKU9003173C9")
+    catalogo.crear_cliente("activo", "activo", "EKU9003173C9")
     ingreso = FIXTURES / 'ingreso_iva.xml'
     pago = FIXTURES / 'pago_rep_basico.xml'
     for archivo in [ingreso, pago]:
@@ -194,12 +197,14 @@ def test_xml_existente_se_vincula_a_otro_cliente_sin_duplicar(catalogo):
 def test_migracion_y_limpieza_conservan_asociaciones_correctas(tmp_path):
     ruta = tmp_path / 'catalogo.db'
     with Catalogo(ruta) as cat:
+        cat.crear_cliente("antiguo", "antiguo", "EKU9003173C9")
         importar_carpeta(cat, FIXTURES / 'ingreso_iva.xml', 'antiguo')
         cat.conn.execute('DROP TABLE comprobantes_clientes')
         cat.conn.commit()
     with Catalogo(ruta) as cat:
         assert cat.contar_consulta(cliente='antiguo') == 1
         cat.limpiar()
+        cat.crear_cliente("nuevo", "nuevo", "EKU9003173C9")
         importar_carpeta(cat, FIXTURES / 'ingreso_iva.xml', 'nuevo')
         assert cat.contar_consulta(cliente='antiguo') == 0
         assert cat.contar_consulta(cliente='nuevo') == 1

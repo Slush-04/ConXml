@@ -101,6 +101,7 @@ def test_exportar_nomina(tmp_path):
     excel_path = tmp_path / "nomina.xlsx"
 
     with Catalogo(db_path) as cat:
+        cat.crear_cliente("ClienteNomina", "ClienteNomina", "EKU9003173C9")
         importar_carpeta(cat, FIXTURES, "ClienteNomina")
         salida = exportar_nomina(cat, excel_path)
         assert salida.is_file()

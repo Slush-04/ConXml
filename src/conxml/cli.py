@@ -81,7 +81,7 @@ def construir_parser() -> argparse.ArgumentParser:
     run.add_argument("--force", action="store_true", help="Revalidar todo")
     run.add_argument("--db", type=Path, default=None)
 
-    license_p = subs.add_parser("licencia", help="Activar o consultar la licencia de prueba")
+    license_p = subs.add_parser("licencia", help="Activar o consultar la licencia")
     license_p.add_argument("accion", choices=("activar", "estado", "edicion"))
     return parser
 

@@ -15,8 +15,8 @@ FIXTURES = Path(__file__).parent / 'fixtures'
 
 
 def poblar(cat, cantidad=1001, tipo='I'):
-    cat.crear_cliente('A', 'Cliente A')
-    cat.crear_cliente('B', 'Cliente B')
+    cat.crear_cliente('A', 'Cliente A', "ABC010101AA1")
+    cat.crear_cliente('B', 'Cliente B', "ABC010101AA1")
     cat.conn.executemany(
         'INSERT INTO comprobantes(uuid,cliente,ruta,version,fecha,tipo_comprobante,moneda,total,'
         'subtotal,metodo_pago,estatus,serie,folio,emisor_rfc,receptor_rfc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -122,6 +122,7 @@ def test_nomina_solo_abre_los_xml_de_la_pagina(tmp_path, monkeypatch):
 @pytest.mark.parametrize('vista', ['conciliacion', 'doctos', 'pagos', 'facturas_p', 'facturas_ppd'])
 def test_pagos_limita_filas_y_conserva_totales_y_uuid(tmp_path, vista):
     with Catalogo(tmp_path / 'pagos.db') as cat:
+        cat.crear_cliente("A", "A", "EKU9003173C9")
         res = importar_carpeta(cat, FIXTURES, 'A')
         cat.guardar_seleccion_boveda('A', res.uuids)
         esperado = PanelResumenPagos.preparar(None, cat, 'A', seleccion_boveda=True)

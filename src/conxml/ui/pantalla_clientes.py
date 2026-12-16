@@ -6,7 +6,9 @@ from tkinter import messagebox
 
 import customtkinter as ctk
 
+from conxml.archivos import abrir_local
 from conxml.catalog.db import Catalogo
+from conxml.directorios import preparar_cliente
 from conxml.config import Config
 from conxml.ui.tabla_visor import TablaVisor
 from conxml.ui import theme as th
@@ -110,8 +112,10 @@ class PantallaClientes(ctk.CTkFrame):
         acciones.columnconfigure(0, weight=1)
         self._btn_editar = BotonSecundario(acciones, "Editar cliente", self._editar, state="disabled")
         self._btn_editar.grid(row=0, column=0, sticky="w")
+        self._btn_carpeta = BotonSecundario(acciones, "Abrir carpeta", self._abrir_carpeta, state="disabled")
+        self._btn_carpeta.grid(row=0, column=1, padx=(6, 0))
         self._btn_entrar = BotonPrimario(acciones, "Entrar al cliente", self._entrar, state="disabled")
-        self._btn_entrar.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        self._btn_entrar.grid(row=0, column=2, sticky="e", padx=(8, 0))
         texto_adaptable(self._lbl_seleccion, pie, margen=32)
 
         self._formulario = PanelCard(self._paneles, width=288)
@@ -129,7 +133,7 @@ class PantallaClientes(ctk.CTkFrame):
         for fila, atributo, titulo, ayuda in (
             (2, "_clave", "Clave", "Ej. CLIENTE-01"),
             (4, "_nombre", "Nombre", "Nombre del cliente"),
-            (6, "_rfc", "RFC · opcional", "Ej. AAA010101AAA"),
+            (6, "_rfc", "RFC · obligatorio", "Ej. AAA010101AAA"),
         ):
             ctk.CTkLabel(
                 self._formulario, text=titulo, text_color=th.TEXTO,
@@ -261,7 +265,7 @@ class PantallaClientes(ctk.CTkFrame):
                 texto += f" · {cliente['rfc']}"
         if self._lbl_seleccion.cget("text") != texto:
             self._lbl_seleccion.configure(text=texto, text_color=th.TEXTO if cliente else th.TEXTO_SECUNDARIO)
-        for boton in (self._btn_entrar, self._btn_editar):
+        for boton in (self._btn_entrar, self._btn_editar, self._btn_carpeta):
             estado = "normal" if cliente else "disabled"
             if boton.cget("state") != estado:
                 boton.configure(state=estado)
@@ -315,7 +319,7 @@ class PantallaClientes(ctk.CTkFrame):
                     catalogo.actualizar_cliente(clave, nombre, rfc)
                 else:
                     catalogo.crear_cliente(clave, nombre, rfc)
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             messagebox.showerror("Cliente", str(exc), parent=self)
             return
         self._limpiar_formulario()
@@ -324,6 +328,16 @@ class PantallaClientes(ctk.CTkFrame):
         self._cargar()
         self._tabla.selection_set(clave)
         self._actualizar_seleccion()
+
+    def _abrir_carpeta(self):
+        try:
+            with Catalogo(self._db_path, solo_lectura=True) as catalogo:
+                cliente = catalogo.obtener_cliente(self._seleccion())
+            if cliente and cliente["activo"]:
+                abrir_local(preparar_cliente(self._db_path.parent, cliente["clave"],
+                                             cliente["nombre"], cliente["rfc"]))
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Carpeta del cliente", str(exc), parent=self)
 
     def _entrar(self) -> None:
         clave = self._seleccion()

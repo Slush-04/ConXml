@@ -22,6 +22,8 @@ def package(source: Path, output: Path) -> int:
     for path in (source / 'assets').rglob('*'):
         if path.is_symlink():
             raise ValueError('La web no puede incluir enlaces a otros archivos o carpetas.')
+        if path.name == ".DS_Store":
+            continue
         if path.is_file():
             if path.suffix.lower() not in ASSET_TYPES:
                 raise ValueError(f'Tipo de recurso no permitido: {path.name}')

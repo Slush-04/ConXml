@@ -31,7 +31,12 @@ def carga(tmp_path):
     app = SimpleNamespace(db_path=tmp_path / "catalogo.db", cliente_actual="A")
     pantalla = SimpleNamespace(app=app)
 
+    with Catalogo(app.db_path) as cat:
+        for clave in ("A", "B"):
+            cat.crear_cliente(clave, clave, "EKU9003173C9")
+
     def cargar(nombres, cliente="A"):
+        app.cliente_actual = cliente
         return PantallaBoveda._run_carga(pantalla, [FIXTURES / n for n in nombres], False, cliente)
 
     return app, cargar
@@ -57,7 +62,7 @@ def test_seleccion_reemplaza_solo_vista_del_cliente_y_persiste(carga):
         assert len(list(cat.consultar_pagos(cliente="A"))) == 1
 
 
-def test_sin_carga_y_con_errores_no_aparecen_xml_anteriores(carga, tmp_path):
+def test_carga_fallida_conserva_la_ultima_seleccion_valida(carga, tmp_path):
     app, cargar = carga
     with Catalogo(app.db_path) as cat:
         importar_carpetas(cat, [FIXTURES / "pago_rep_basico.xml"], "A")
@@ -72,7 +77,7 @@ def test_sin_carga_y_con_errores_no_aparecen_xml_anteriores(carga, tmp_path):
     resultado = PantallaBoveda._run_carga(pantalla, [invalido], False, "A")
     assert resultado.uuids == []
     with Catalogo(app.db_path) as cat:
-        assert list(cat.consulta(cliente="A", seleccion_boveda=True)) == []
+        assert [r["uuid"] for r in cat.consulta(cliente="A", seleccion_boveda=True)] == [UUIDS["ingreso_iva.xml"]]
         assert cat.contar("comprobantes") == 2
 
 
@@ -153,10 +158,11 @@ def test_filtros_de_boveda_cargan_los_tres_visores_y_conservan_cliente(tmp_path,
         origen.mkdir()
         for nombre in NOMBRES:
             shutil.copy2(FIXTURES / nombre, origen / nombre)
-        copiar_xmls(origen, Config(), "A")
-        # Todos se clasifican como recibidos al no indicar RFC; se respetan sus fechas.
+        with Catalogo(app.db_path) as cat:
+            cat.crear_cliente("A", "A", "EKU9003173C9")
+        copiar_xmls(origen, Config(), "A", "EKU9003173C9")
         boveda._cliente_preparado = "A"
-        boveda._direccion.set("Recibidos")
+        boveda._direccion.set("Emitidos")
         boveda._actualizar_lista()
         esperar(root, lambda: not boveda._trabajos_carga and boveda._lote_lista is None)
         assert len(boveda._archivos_actuales) == 3
@@ -190,6 +196,26 @@ def test_filtros_de_boveda_cargan_los_tres_visores_y_conservan_cliente(tmp_path,
         with Catalogo(app.db_path) as cat:
             assert cat.contar("comprobantes") == 3
 
+        # Combinar meses no consecutivos vuelve a incluir la nómina.
+        boveda._anio.set("Todos")
+        boveda._combo_mes.invoke()
+        dialogo = boveda._menu_meses
+        root.update_idletasks()
+        assert dialogo.winfo_toplevel() == root
+        controles = {w.cget("text"): w for w in dialogo.winfo_children()
+                     if isinstance(w, (ctk.CTkCheckBox, ctk.CTkButton))}
+        assert controles["Febrero"].get()
+        controles["Julio"].toggle()
+        assert dialogo.winfo_exists()
+        controles["Aplicar"].invoke()
+        assert boveda._menu_meses is None
+        esperar(root, lambda: not boveda._trabajos_carga and boveda._lote_lista is None)
+        assert boveda._meses_elegidos() == {"02", "07"}
+        assert len(boveda._archivos_actuales) == 3
+        boveda._cargar_seleccion()
+        esperar(root, visores_listos)
+        assert app._pantallas["nomina"]._uuids_visibles() == {UUIDS["nomina_basica.xml"]}
+
         # Una respuesta de A que llega mientras B está activo no refresca sus tablas con A.
         resultado = boveda._run_carga([FIXTURES / "nomina_basica.xml"], False, "A")
         app.cliente_actual = "B"
@@ -213,3 +239,15 @@ def test_filtro_incluye_extension_xml_en_mayusculas(tmp_path, monkeypatch):
     shutil.copy2(FIXTURES / "ingreso_iva.xml", archivo)
     assert seleccionar_xmls(Config(), "A", "Emitidos", "2024", "02") == [archivo]
     assert seleccionar_xmls(Config(), "A", "Recibidos", "2024", "02") == []
+
+
+def test_septiembre_y_octubre_respetan_anio_y_origen(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONXML_DATA_DIR", str(tmp_path))
+    for anio, origen, mes in [("2026", "Emitidos", "08"), ("2026", "Emitidos", "09"),
+                              ("2026", "Emitidos", "10"), ("2025", "Emitidos", "09"),
+                              ("2026", "Recibidos", "10")]:
+        carpeta = tmp_path / "boveda" / "A" / origen / anio / mes
+        carpeta.mkdir(parents=True)
+        shutil.copy2(FIXTURES / "ingreso_iva.xml", carpeta / f"{mes}.xml")
+    archivos = seleccionar_xmls(Config(), "A", "Emitidos", "2026", frozenset({"09", "10"}))
+    assert [p.name for p in archivos] == ["09.xml", "10.xml"]

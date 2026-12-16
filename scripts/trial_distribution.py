@@ -6,7 +6,9 @@ import re
 from urllib.parse import urlsplit
 
 
-def generate(source, destination):
+def generate(source, destination, mode="trial"):
+    if mode not in ("trial", "commercial"):
+        raise ValueError("Edición de distribución inválida.")
     data = json.loads(Path(source).read_text(encoding='utf-8'))
     if set(data) != {'service_url', 'trusted_keys'}:
         raise ValueError('La política admite solo service_url y trusted_keys públicas.')
@@ -27,7 +29,7 @@ def generate(source, destination):
         raise ValueError('Incluye al menos una clave pública Ed25519.')
     target = Path(destination)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(f"MODE = 'trial'\nSERVICE_URL = {data['service_url'].rstrip('/')!r}\nTRUSTED_KEYS = {keys!r}\n", encoding='utf-8')
+    target.write_text(f"MODE = {mode!r}\nSERVICE_URL = {data['service_url'].rstrip('/')!r}\nTRUSTED_KEYS = {keys!r}\n", encoding='utf-8')
     return str(target.resolve())
 
 

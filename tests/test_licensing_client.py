@@ -28,8 +28,8 @@ def encode(data):
     return base64.urlsafe_b64encode(data).decode().rstrip('=')
 
 
-@pytest.fixture
-def setup(tmp_path, monkeypatch):
+@pytest.fixture(params=["trial", "commercial"])
+def setup(tmp_path, monkeypatch, request):
     private = Ed25519PrivateKey.generate()
     clock = SimpleNamespace(wall=1800000000., mono=0.)
     vault = Vault()
@@ -52,7 +52,7 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(lc, 'request_json', response)
 
     def create():
-        client = lc.LicenseClient(mode='trial', url='https://licenses.example',
+        client = lc.LicenseClient(mode=request.param, url='https://licenses.example',
                                   keys={'test': private.public_key().public_bytes_raw()},
                                   directory=tmp_path, vault=vault, wall=lambda: clock.wall,
                                   monotonic=lambda: clock.mono)
@@ -326,3 +326,10 @@ def test_close_persists_received_denial_even_if_vault_fails(setup,vault_failure)
     assert not restarted.allowed()
     # El permiso anterior no se acepta aunque el keyring no haya guardado el cierre.
     assert restarted.record['revisions'][state['license']][0]==1
+
+
+def test_paquete_exige_politica_de_licencia(monkeypatch):
+    import sys
+    monkeypatch.setattr(sys, 'frozen', True, raising=False)
+    with pytest.raises(lc.LicenseError):
+        lc.LicenseClient(mode='development', vault=None)

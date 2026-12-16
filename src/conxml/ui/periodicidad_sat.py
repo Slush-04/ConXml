@@ -12,7 +12,7 @@ from conxml import estado_local
 from conxml.sat.autorizacion_periodica import autorizar, revocar
 from conxml.sat.boveda_firma import archivos_guardados
 from conxml.sat.descarga_masiva import ErrorDescargaSAT
-from conxml.sat.periodicas import DIAS, guardar_plan, plan_predeterminado, planes, proximas, validar_plan
+from conxml.sat.periodicas import DIAS, guardar_plan, pendientes_periodicas, plan_predeterminado, planes, proximas, validar_plan
 from conxml.sat.programador_sistema import instalar
 from conxml.ui import theme as th
 from conxml.ui import responsive as resp
@@ -33,51 +33,71 @@ class ConfiguracionPeriodicaSAT(PanelCard):
         self._cliente_lbl = ctk.CTkLabel(contenido, text='', anchor='w', text_color=th.TEXTO_SECUNDARIO)
         self._cliente_lbl.pack(fill='x', pady=(4, 8))
         self._activo = tk.BooleanVar(value=False)
-        ctk.CTkCheckBox(contenido, text='Activar para este cliente, incluso con ConXml cerrado',
+        ctk.CTkSwitch(contenido, text='Descargar automáticamente para este cliente',
                        variable=self._activo, font=(th.FUENTE, th.TAM_BODY)).pack(anchor='w', pady=(0, 8))
-        self._horarios = {}
-        for tarea, titulo in (('solicitar', 'Solicitar XML'), ('revisar', 'Revisar y organizar XML')):
-            ctk.CTkLabel(contenido, text=titulo, font=(th.FUENTE, th.TAM_BODY, 'bold'), anchor='w').pack(fill='x', pady=(2, 2))
-            barra = BarraAdaptable(contenido)
-            barra.pack(fill='x', pady=(0, 6))
-            variables = {'frecuencia': tk.StringVar(value='Semanal'), 'cada': tk.StringVar(value='1'),
-                         'dia': tk.StringVar(value='Viernes'), 'hora': tk.StringVar(value='16:00')}
-            self._horarios[tarea] = variables
-            for etiqueta, clave, valores, ancho in (
-                ('Frecuencia', 'frecuencia', ['Diario', 'Semanal'], 130),
-                ('Cada (días / semanas)', 'cada', None, 140),
-                ('Día de la semana', 'dia', DIAS, 130), ('Hora · 24 h', 'hora', None, 100),
-            ):
-                grupo = ctk.CTkFrame(barra, fg_color='transparent')
-                ctk.CTkLabel(grupo, text=etiqueta, font=(th.FUENTE, th.TAM_NOTA), anchor='w').pack(fill='x')
-                if valores:
-                    entrada = ctk.CTkComboBox(grupo, variable=variables[clave], values=valores, width=ancho, state='readonly')
-                else:
-                    entrada = ctk.CTkEntry(grupo, textvariable=variables[clave], width=ancho)
-                entrada.pack(fill='x', pady=(2, 0))
-                barra.agregar(grupo)
-            variables['frecuencia'].trace_add('write', lambda *_a, v=variables: self._cambiar_frecuencia(v))
-            variables['entrada_dia'] = barra._elementos[2].winfo_children()[-1]
+        def encabezado(texto):
+            ctk.CTkLabel(contenido, text=texto, text_color=th.PRIMARIO_TEXTO,
+                         font=(th.FUENTE, th.TAM_BODY, 'bold'), anchor='w').pack(fill='x', pady=(10, 4))
+
+        encabezado('1   Autoriza la e.firma')
+        firma = BarraAdaptable(contenido)
+        firma.pack(fill='x')
+        self._btn_autorizar = firma.agregar(BotonSecundario(firma, 'Autorizar e.firma…', self._autorizar))
+        self._btn_revocar = firma.agregar(BotonSecundario(firma, 'Revocar autorización', self._revocar))
+        self._autorizacion = ctk.CTkLabel(contenido, text='', wraplength=650, justify='left', anchor='w', text_color=th.TEXTO_SECUNDARIO)
+        self._autorizacion.pack(fill='x', pady=(10, 0)); texto_adaptable(self._autorizacion, contenido, margen=8)
+        encabezado('2   Elige los XML que quieres recibir')
         opciones = BarraAdaptable(contenido)
         opciones.pack(fill='x', pady=(4, 8))
-        self._dias = tk.StringVar(value='7')
         self._direccion = tk.StringVar(value='Ambos')
         self._tipo = tk.StringVar(value='Todos')
-        self._zona = tk.StringVar(value='America/Merida')
-        for etiqueta, variable, valores, ancho in (
-            ('Días completos por solicitud', self._dias, None, 185),
-            ('Dirección', self._direccion, ['Ambos', 'Emitidos', 'Recibidos'], 140),
-            ('Tipo CFDI', self._tipo, list(TIPOS), 130),
-            ('Zona horaria', self._zona, None, 190),
-        ):
-            grupo = ctk.CTkFrame(opciones, fg_color='transparent')
+        self._frecuencia = tk.StringVar(value='Semanal')
+        self._hora = tk.StringVar(value='16:00')
+        self._intervalo = tk.StringVar(value='Cada hora')
+        self._inicio = tk.StringVar(value='08:00')
+        self._fin = tk.StringVar(value='17:00')
+        self._intervalos = ['Cada hora', 'Cada 2 horas', 'Cada 3 horas']
+
+        def campo(barra, etiqueta, variable, valores=None):
+            grupo = ctk.CTkFrame(barra, fg_color='transparent')
             ctk.CTkLabel(grupo, text=etiqueta, font=(th.FUENTE, th.TAM_NOTA), anchor='w').pack(fill='x')
-            entrada = ctk.CTkComboBox(grupo, variable=variable, values=valores, state='readonly', width=ancho) if valores else ctk.CTkEntry(grupo, textvariable=variable, width=ancho)
+            if valores:
+                entrada = ctk.CTkComboBox(grupo, variable=variable, values=valores, state='readonly', width=155)
+            else:
+                entrada = BotonSecundario(grupo, variable.get(), lambda: self._elegir_hora(variable, etiqueta))
+                entrada.configure(textvariable=variable, width=110)
             entrada.pack(fill='x', pady=(2, 0))
-            opciones.agregar(grupo)
+            barra.agregar(grupo)
+
+        campo(opciones, 'Facturas', self._direccion, ['Emitidas', 'Recibidas', 'Ambos'])
+        campo(opciones, 'Tipo de CFDI', self._tipo, list(TIPOS))
+        self._zona = ctk.CTkLabel(contenido, text='', text_color=th.TEXTO_SECUNDARIO)
+        self._zona.pack(anchor='w')
+
+        def seccion(titulo):
+            bloque = ctk.CTkFrame(contenido, fg_color=th.FONDO_ENTRADA, corner_radius=8)
+            bloque.pack(fill='x', pady=5)
+            ctk.CTkLabel(bloque, text=titulo, font=(th.FUENTE, th.TAM_BODY, 'bold')).pack(anchor='w', padx=12, pady=(8, 0))
+            barra = BarraAdaptable(bloque)
+            barra.pack(fill='x', padx=12, pady=(2, 6))
+            ayuda = ctk.CTkLabel(bloque, text='', anchor='w', justify='left', text_color=th.TEXTO_SECUNDARIO)
+            ayuda.pack(fill='x', padx=12, pady=(0, 8))
+            texto_adaptable(ayuda, bloque, margen=28)
+            return barra, ayuda
+
+        envio, self._periodo = seccion('3   Enviar solicitud al SAT')
+        campo(envio, 'Frecuencia', self._frecuencia, ['Diario', 'Semanal', 'Mensual'])
+        campo(envio, 'Hora de envío', self._hora)
+        self._frecuencia.trace_add('write', self._cambiar_frecuencia)
+        self._cambiar_frecuencia()
+        revision, ayuda = seccion('4   Revisar solicitudes y descargar XML')
+        campo(revision, 'Frecuencia', self._intervalo, self._intervalos)
+        campo(revision, 'Desde', self._inicio)
+        campo(revision, 'Hasta', self._fin)
+        ayuda.configure(text='Solo se revisan solicitudes periódicas pendientes. El intervalo se cuenta desde la hora de inicio de cada día.')
         nota = ctk.CTkLabel(
-            contenido, text='La solicitud abarca los días completos anteriores al envío. El equipo debe estar encendido, '
-            'con tu sesión iniciada y conexión a Internet. Autoriza la e.firma desde esta sección. '
+            contenido, text='El equipo debe estar encendido, '
+            'con tu sesión iniciada y conexión a Internet. ConXml puede estar cerrado. '
             'El historial y sus paquetes temporales se eliminan a los 14 días de crear la solicitud; los XML de la bóveda se conservan.',
             wraplength=650, justify='left', anchor='w', text_color=th.TEXTO_SECUNDARIO,
             font=(th.FUENTE, th.TAM_NOTA),
@@ -85,17 +105,44 @@ class ConfiguracionPeriodicaSAT(PanelCard):
         nota.pack(fill='x', pady=(0, 8)); texto_adaptable(nota, contenido, margen=8)
         acciones = BarraAdaptable(contenido); acciones.pack(fill='x')
         self._btn_guardar = acciones.agregar(BotonPrimario(acciones, 'Guardar programación', self._guardar, image=icono('guardar', '#FFFFFF', 16)))
-        self._btn_autorizar = acciones.agregar(BotonSecundario(acciones, 'Autorizar e.firma…', self._autorizar))
-        self._btn_revocar = acciones.agregar(BotonSecundario(acciones, 'Revocar autorización', self._revocar))
         self.botones = [self._btn_guardar, self._btn_autorizar, self._btn_revocar]
-        self._autorizacion = ctk.CTkLabel(contenido, text='', wraplength=650, justify='left', anchor='w', text_color=th.TEXTO_SECUNDARIO)
-        self._autorizacion.pack(fill='x', pady=(10, 0)); texto_adaptable(self._autorizacion, contenido, margen=8)
         self._estado = ctk.CTkLabel(contenido, text='', wraplength=650, justify='left', anchor='w', text_color=th.TEXTO_SECUNDARIO)
         texto_adaptable(self._estado, contenido, margen=8)
         self.cargar()
 
-    def _cambiar_frecuencia(self, variables):
-        variables['entrada_dia'].configure(state='readonly' if variables['frecuencia'].get() == 'Semanal' else 'disabled')
+    def _cambiar_frecuencia(self, *_):
+        self._periodo.configure(text={
+            'Diario': 'Todos los días, desde las 00:00 hasta el envío. Los XML posteriores quedan fuera.',
+            'Semanal': 'Cada lunes se solicitan los XML del lunes al domingo de la semana anterior.',
+            'Mensual': 'El día 2 de cada mes se solicitan todos los XML del mes anterior.',
+        }[self._frecuencia.get()])
+
+    def _elegir_hora(self, variable, titulo):
+        ventana = ctk.CTkToplevel(self)
+        ventana.title(titulo)
+        ventana.transient(self.winfo_toplevel())
+        ventana.resizable(False, False)
+        hora, minuto = variable.get().split(':')
+        seleccion = tk.StringVar(ventana, value=hora)
+        minutos = tk.StringVar(ventana, value=minuto)
+        ctk.CTkLabel(ventana, text=titulo + ' · 24 h', font=(th.FUENTE, th.TAM_BODY, 'bold')).pack(pady=10)
+        for inicio in range(0, 24, 6):
+            fila = ctk.CTkSegmentedButton(ventana, values=[f'{i:02}' for i in range(inicio, inicio + 6)],
+                                         variable=seleccion, width=300, height=34)
+            fila.pack(padx=16, pady=2)
+        pie = ctk.CTkFrame(ventana, fg_color='transparent')
+        pie.pack(fill='x', padx=16, pady=14)
+        ctk.CTkLabel(pie, text='Minutos').pack(side='left')
+        ctk.CTkComboBox(pie, variable=minutos, values=[f'{i:02}' for i in range(60)],
+                        state='readonly', width=80).pack(side='left', padx=8)
+
+        def aceptar():
+            variable.set(f'{seleccion.get()}:{minutos.get()}')
+            ventana.destroy()
+
+        BotonPrimario(pie, 'Aceptar', aceptar).pack(side='right')
+        ventana.bind('<Escape>', lambda _: ventana.destroy())
+        ventana.after(200, ventana.grab_set)
 
     def cargar(self):
         self._cliente = getattr(self.app, 'cliente_actual', None)
@@ -109,20 +156,26 @@ class ConfiguracionPeriodicaSAT(PanelCard):
         config = Config()
         with Catalogo(getattr(self.app, 'db_path', config.db_path)) as cat:
             cliente = cat.obtener_cliente(self._cliente)
+            pendientes = pendientes_periodicas(cat, self._cliente, cliente['rfc']) if cliente else []
             ultimo = cat.conn.execute('SELECT estado,mensaje FROM sat_ejecuciones_periodicas WHERE cliente=? ORDER BY instante DESC LIMIT 1', (self._cliente,)).fetchone()
         self._cliente_lbl.configure(text=f"Cliente: {cliente['nombre'] if cliente else self._cliente}")
         plan = planes(config).get(self._cliente, plan_predeterminado())
-        self._activo.set(plan['activo']); self._dias.set(str(plan['dias_xml']))
-        self._direccion.set(plan['direccion']); self._zona.set(plan['zona'])
+        self._activo.set(plan['activo'])
+        self._direccion.set({'Emitidos': 'Emitidas', 'Recibidos': 'Recibidas', 'Ambos': 'Ambos'}[plan['direccion']])
+        self._zona.configure(text=f"Zona horaria automática · {plan['zona']}")
         self._tipo.set(next(nombre for nombre, valor in TIPOS.items() if valor == plan['tipo']))
-        for tarea, variables in self._horarios.items():
-            for clave in ('frecuencia', 'cada', 'hora'):
-                variables[clave].set(str(plan[tarea][clave]))
-            variables['dia'].set(DIAS[plan[tarea]['dia']])
+        self._frecuencia.set(plan['solicitar']['frecuencia'])
+        self._hora.set(plan['solicitar']['hora'])
+        self._intervalo.set(self._intervalos[plan['revisar']['cada'] - 1])
+        self._inicio.set(plan['revisar']['inicio'])
+        self._fin.set(plan['revisar']['fin'])
         texto = 'Programación desactivada para este cliente.'
         if plan['activo']:
             textos = []
             for tarea, titulo in (('solicitar', 'Próxima solicitud'), ('revisar', 'Próxima revisión')):
+                if tarea == 'revisar' and not pendientes:
+                    textos.append('Revisión inactiva · Sin solicitudes pendientes')
+                    continue
                 fecha = proximas(plan, tarea)
                 textos.append(f'{titulo}: {DIAS[fecha.weekday()]} {fecha:%d/%m/%Y %H:%M}')
             texto = '\n'.join(textos)
@@ -234,13 +287,15 @@ class ConfiguracionPeriodicaSAT(PanelCard):
         if not self._cliente:
             return
         try:
-            plan = {
-                'activo': self._activo.get(), 'zona': self._zona.get().strip(),
-                'dias_xml': int(self._dias.get()), 'direccion': self._direccion.get(), 'tipo': TIPOS[self._tipo.get()],
-            }
-            for tarea, variables in self._horarios.items():
-                plan[tarea] = {'frecuencia': variables['frecuencia'].get(), 'cada': int(variables['cada'].get()),
-                               'dia': DIAS.index(variables['dia'].get()), 'hora': variables['hora'].get().strip()}
+            plan = plan_predeterminado()
+            plan.update(
+                activo=self._activo.get(),
+                direccion={'Emitidas': 'Emitidos', 'Recibidas': 'Recibidos', 'Ambos': 'Ambos'}[self._direccion.get()],
+                tipo=TIPOS[self._tipo.get()],
+                solicitar={'frecuencia': self._frecuencia.get(), 'hora': self._hora.get()},
+                revisar={'cada': self._intervalos.index(self._intervalo.get()) + 1,
+                         'inicio': self._inicio.get(), 'fin': self._fin.get()},
+            )
             validar_plan(plan)
             config = Config()
             with Catalogo(getattr(self.app, 'db_path', config.db_path)) as cat:

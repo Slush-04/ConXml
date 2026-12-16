@@ -147,6 +147,7 @@ def test_error_importacion_se_muestra_sin_ocultar_xml_validos(app, tmp_path, mon
 def test_carga_externa_de_xml_previamente_importados_en_otro_cliente(app, tmp_path):
     with Catalogo(app.db_path) as cat:
         from conxml.catalog.importer import importar_carpeta as importar
+        cat.crear_cliente('Otro', 'Otro', 'EKU9003173C9')
         importar(cat, Path(__file__).parent / 'fixtures', 'Otro')
     boveda = app._pantallas['boveda']
     resultado = boveda._run_carga([Path(__file__).parent / 'fixtures'], False, 'C1')

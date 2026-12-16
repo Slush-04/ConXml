@@ -21,7 +21,18 @@ def icono(nombre: str, color: str, tamano: int = 18) -> ctk.CTkImage:
             caja((x, y, x + 7, y + 7))
     elif nombre == "boveda":
         linea([(3, 19), (3, 5), (10, 5), (12, 8), (21, 8), (21, 19), (3, 19)])
-    elif nombre == "validar":
+    elif nombre == "expediente":
+        caja((3, 7, 21, 20))
+        linea([(8, 7), (8, 4), (16, 4), (16, 7)])
+        linea([(3, 12), (21, 12)])
+        linea([(12, 11), (12, 15)])
+    elif nombre == "vencimientos":
+        caja((3, 5, 21, 21))
+        linea([(3, 10), (21, 10)])
+        for x in (8, 16):
+            linea([(x, 3), (x, 7)])
+        linea([(8, 15), (11, 18), (16, 13)])
+    elif nombre in ("validar", "opinion"):
         caja((3, 3, 21, 21))
         linea([(6, 12), (10, 16), (18, 8)])
     elif nombre == "guardar":

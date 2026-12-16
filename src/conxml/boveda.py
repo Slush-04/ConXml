@@ -7,15 +7,18 @@ pantalla de bóveda.
 from __future__ import annotations
 
 import json
-import filecmp
+import sqlite3
+import hashlib
+from contextlib import closing, nullcontext
 import re
-import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from conxml.cfdi import CFDIParseError, parse_comprobante, parse_pagos
 from conxml.config import Config
+from conxml.directorios import clave_segura, nombre_carpeta
+from conxml.pertenencia import PendienteRevision, direccion_comprobante, validar_comprobante
 
 DIRECCIONES = ("Recibidos", "Emitidos")
 CARPETA_MASIVO = "Masivo"
@@ -33,6 +36,7 @@ def etiqueta_mes(mes: str) -> str:
 
 @dataclass
 class ResultadoBoveda:
+    archivos: list[Path] = field(default_factory=list)
     procesados: int = 0
     copiados: int = 0
     omitidos: int = 0
@@ -40,52 +44,65 @@ class ResultadoBoveda:
     detalle_errores: list[str] = field(default_factory=list)
 
 
-def clave_segura(valor: str) -> str:
-    """Convierte una clave visible en un nombre de carpeta estable."""
-    limpio = re.sub(r"[^A-Za-z0-9._-]+", "_", valor.strip())
-    return limpio.strip("._") or "sin-cliente"
+MESES_LARGOS = "Enero Febrero Marzo Abril Mayo Junio Julio Agosto Septiembre Octubre Noviembre Diciembre".split()
+CARPETAS = {"Emitidos": "Emitidas", "Recibidos": "Recibidas"}
 
 
 def ruta_cliente(config: Config, cliente: str) -> Path:
+    if config.db_path.is_file():
+        with closing(sqlite3.connect(config.db_path)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='clientes'").fetchone():
+                fila = db.execute("SELECT nombre,rfc FROM clientes WHERE clave=?", (cliente,)).fetchone()
+                if fila and fila[1]:
+                    return config.carpeta_boveda / nombre_carpeta(fila[0] or cliente, fila[1])
     return config.carpeta_boveda / clave_segura(cliente)
 
 
 def inicializar_boveda(config: Config, cliente: str) -> Path:
-    """Crea la estructura inicial de la bóveda para un cliente."""
     raiz = ruta_cliente(config, cliente)
-    for direccion in DIRECCIONES:
-        (raiz / direccion).mkdir(parents=True, exist_ok=True)
+    raiz.mkdir(parents=True, exist_ok=True)
+    # La clave estable permite localizar archivos después de editar el nombre.
+    marcador = raiz / ".conxml-cliente"
+    if not marcador.exists():
+        if (raiz / "e.firma").exists() or any(p.suffix.lower() in {".cer", ".key"} for p in raiz.iterdir()):
+            raise PendienteRevision("carpeta con e.firma antigua sin marca de dueño")
+        try:
+            with marcador.open("x", encoding="utf-8") as archivo:
+                archivo.write(cliente)
+        except FileExistsError:
+            pass
+    if marcador.read_text(encoding="utf-8") != cliente:
+        raise ValueError("Otra clave de cliente ya utiliza esta carpeta de Bóveda.")
     return raiz
+
+
+def carpeta_mes(raiz, direccion, fecha):
+    return raiz / str(fecha.year) / CARPETAS[direccion] / f"{fecha.month}. {MESES_LARGOS[fecha.month-1]}"
 
 
 def rutas_masivo(config: Config, cliente: str) -> dict[str, Path]:
     """Ubica carpetas heredadas para migrar XML sin volver a crearlas."""
-    raiz = ruta_cliente(config, cliente)
+    raiz = config.carpeta_boveda / clave_segura(cliente)
     return {direccion: raiz / direccion / CARPETA_MASIVO for direccion in DIRECCIONES}
 
 
-def procesar_masivo(config: Config, cliente: str, cliente_rfc: str = "") -> ResultadoBoveda:
+def procesar_masivo(config: Config, cliente: str, cliente_rfc: str = "",
+                    *, cliente_actual=None) -> ResultadoBoveda:
     """Migra XML de carpetas Masivo heredadas, sin perder archivos distintos."""
     resultado = ResultadoBoveda()
     for carpeta in rutas_masivo(config, cliente).values():
         if not carpeta.is_dir():
             continue
-        parcial = copiar_xmls(carpeta, config, cliente, cliente_rfc)
+        parcial = copiar_xmls(carpeta, config, cliente, cliente_rfc, _migrar=True,
+                              cliente_actual=cliente_actual)
         resultado.procesados += parcial.procesados
         resultado.copiados += parcial.copiados
         resultado.omitidos += parcial.omitidos
         resultado.errores += parcial.errores
         resultado.detalle_errores.extend(parcial.detalle_errores)
-        for archivo in carpeta.rglob("*.xml"):
-            try:
-                comprobante = parse_comprobante(archivo)
-                destino = ruta_cliente(config, cliente) / direccion_comprobante(
-                    comprobante.emisor_rfc, cliente_rfc,
-                ) / f"{comprobante.fecha.year:04d}" / f"{comprobante.fecha.month:02d}" / archivo.name
-                if destino.is_file() and filecmp.cmp(archivo, destino, shallow=False):
-                    archivo.unlink()
-            except (OSError, CFDIParseError):
-                continue
+        resultado.archivos.extend(parcial.archivos)
+        if parcial.errores:
+            continue
         for subcarpeta in sorted(carpeta.rglob("*"), key=lambda ruta: len(ruta.parts), reverse=True):
             if subcarpeta.is_dir() and not any(subcarpeta.iterdir()):
                 subcarpeta.rmdir()
@@ -121,11 +138,25 @@ def ocultar_instrucciones_boveda(config: Config) -> None:
         return
 
 
-def direccion_comprobante(emisor_rfc: str | None, cliente_rfc: str | None) -> str:
-    """Clasifica un comprobante según el RFC del cliente seleccionado."""
-    if cliente_rfc and emisor_rfc and emisor_rfc.strip().upper() == cliente_rfc.strip().upper():
-        return "Emitidos"
-    return "Recibidos"
+def validar_xml(config, cliente, rfc, comprobante, *, migrar=False, conexion=None):
+    if not comprobante.uuid:
+        raise PendienteRevision("sin UUID")
+    if migrar:
+        antigua = config.carpeta_boveda / clave_segura(cliente)
+        marca = antigua / ".conxml-cliente"
+        if antigua.is_symlink() or marca.is_symlink() or (
+            marca.exists() and marca.read_text("utf-8") != cliente
+        ):
+            raise PendienteRevision("dueño de la carpeta antigua sin comprobar")
+    if conexion is None and not config.db_path.is_file():
+        return direccion_comprobante(comprobante.emisor_rfc, rfc, comprobante.receptor_rfc)
+    with (nullcontext(conexion) if conexion is not None else closing(sqlite3.connect(config.db_path))) as db:
+        if migrar:
+            claves = [c for c, in db.execute("SELECT clave FROM clientes")
+                      if clave_segura(c).casefold() == clave_segura(cliente).casefold()]
+            if claves != [cliente]:
+                raise PendienteRevision("carpeta antigua compartida")
+        return validar_comprobante(db, cliente, comprobante, rfc or "")
 
 
 def copiar_xmls(
@@ -133,8 +164,9 @@ def copiar_xmls(
     config: Config,
     cliente: str,
     cliente_rfc: str = "",
+    *, _migrar=False, cliente_actual=None,
 ) -> ResultadoBoveda:
-    """Copia recursivamente XML válidos en ``cliente/dirección/año/mes``."""
+    """Copia recursivamente XML válidos en ``Nombre_RFC/año/dirección/mes``."""
     origen = Path(origen)
     resultado = ResultadoBoveda()
     if not origen.is_dir():
@@ -142,28 +174,66 @@ def copiar_xmls(
         resultado.detalle_errores.append(f"No existe la carpeta: {origen}")
         return resultado
 
-    destino_base = inicializar_boveda(config, cliente)
     archivos = sorted(p for p in origen.rglob("*") if p.is_file() and p.suffix.lower() == ".xml")
+    db = config.db_path
+    with (closing(sqlite3.connect(db)) if db.is_file() else nullcontext()) as conexion:
+        return copiar_seleccion(archivos, config, cliente, cliente_rfc, conexion,
+                                migrar=_migrar, cliente_actual=cliente_actual)
+
+
+def copiar_seleccion(archivos, config, cliente, cliente_rfc, conexion, *, migrar=False, cliente_actual=None):
+    resultado = ResultadoBoveda()
+    raiz = None
+
+    def verificar(comprobante):
+        if cliente_actual and cliente_actual() != cliente:
+            raise PendienteRevision("cambió el cliente seleccionado")
+        return validar_xml(config, cliente, cliente_rfc, comprobante, migrar=migrar, conexion=conexion)
+
     for archivo in archivos:
         resultado.procesados += 1
         try:
-            comprobante = parse_comprobante(archivo)
-            if comprobante.uuid is None:
-                raise CFDIParseError(archivo, "sin UUID")
-            fecha = comprobante.fecha
-            direccion = direccion_comprobante(comprobante.emisor_rfc, cliente_rfc)
-            destino = destino_base / direccion / f"{fecha.year:04d}" / f"{fecha.month:02d}"
+            if archivo.is_symlink() or (migrar and any(p.is_symlink() for p in archivo.parents)):
+                raise PendienteRevision("enlace simbólico")
+            contenido = archivo.read_bytes()
+            comprobante = parse_comprobante(archivo, contenido=contenido)
+            direccion = verificar(comprobante)
+            if raiz is None:
+                raiz = inicializar_boveda(config, cliente)
+            destino = carpeta_mes(raiz, direccion, comprobante.fecha)
             destino.mkdir(parents=True, exist_ok=True)
             salida = destino / archivo.name
+            if salida.exists() and salida.read_bytes() != contenido:
+                salida = destino / f"{hashlib.sha256(contenido).hexdigest()}.xml"
+            verificar(comprobante)
+            marca = raiz / ".conxml-cliente"
+            if marca.is_symlink() or marca.read_text("utf-8") != cliente:
+                raise PendienteRevision("cambió el dueño de la Bóveda")
             if salida.exists():
+                if salida.is_symlink() or salida.read_bytes() != contenido:
+                    raise PendienteRevision("conflicto de archivos")
                 resultado.omitidos += 1
-                continue
-            shutil.copy2(archivo, salida)
-            resultado.copiados += 1
+            else:
+                with salida.open("xb") as stream:
+                    stream.write(contenido)
+                resultado.copiados += 1
+            resultado.archivos.append(salida)
+            if migrar and archivo.read_bytes() == contenido and salida.read_bytes() == contenido:
+                verificar(comprobante)
+                archivo.unlink()
         except Exception as exc:  # noqa: BLE001 - un XML inválido no detiene el lote
             resultado.errores += 1
             resultado.detalle_errores.append(f"{archivo}: {exc}")
     return resultado
+
+
+FiltroMes = str | frozenset[str]
+
+
+def _incluye_mes(filtro: FiltroMes, numero: str) -> bool:
+    if isinstance(filtro, str):
+        return filtro in ("Todos", numero)
+    return numero in filtro
 
 
 def seleccionar_xmls(
@@ -171,63 +241,39 @@ def seleccionar_xmls(
     cliente: str,
     direccion: str = "Todos",
     anio: str = "Todos",
-    mes: str = "Todos",
+    mes: FiltroMes = "Todos",
     por_fecha_pago: bool = False,
 ) -> list[Path]:
-    """Devuelve XML ubicados en la estructura física de la bóveda.
-
-    Para Emitidos y Recibidos solo se consideran carpetas de año y mes:
-    con mes ``Todos`` se incluyen XML sueltos en la carpeta del año y XML
-    dentro de subcarpetas de mes; con un mes concreto solo se consulta esa
-    carpeta mensual. Con por_fecha_pago se leen todos los meses y se filtra
-    el contenido de los REP por FechaPago, conservando las rutas originales.
-    """
-    raiz = ruta_cliente(config, cliente)
-    if not raiz.is_dir():
-        return []
-    if direccion not in (*DIRECCIONES, "Todos"):
-        return []
-    direcciones = DIRECCIONES if direccion == "Todos" else (direccion,)
-    if por_fecha_pago:
-        return filtrar_xmls_por_pago([
-            archivo for actual in direcciones for archivo in (raiz / actual).rglob("*")
-            if archivo.is_file() and archivo.suffix.lower() == ".xml"
-        ], anio, mes)
-    archivos: list[Path] = []
-    for actual in direcciones:
-        base = raiz / actual
-        if not base.is_dir():
+    archivos = []
+    for origen, year, month, carpeta in carpetas_cliente(config, cliente):
+        if direccion not in ("Todos", origen):
             continue
+        if not por_fecha_pago and (anio not in ("Todos", year) or not _incluye_mes(mes, month)):
+            continue
+        archivos.extend(p for p in carpeta.iterdir() if p.suffix.lower() == ".xml" and p.is_file())
+    return filtrar_xmls_por_pago(archivos, anio, mes) if por_fecha_pago else sorted(archivos)
 
-        # La vista anual se basa en las carpetas que realmente existen y
-        # nunca busca por fecha CFDI fuera de ellas.
-        carpetas_anio = (
-            [base / anio]
-            if anio != "Todos"
-            else sorted(
-                carpeta for carpeta in base.iterdir()
-                if carpeta.is_dir() and re.fullmatch(r"\d{4}", carpeta.name)
-            )
-        )
-        for carpeta_anio in carpetas_anio:
-            if not carpeta_anio.is_dir():
-                continue
-            if mes != "Todos":
-                carpetas = [carpeta_anio / mes]
-            else:
-                # Al consultar un año completo, incluir tanto XML colocados
-                # directamente en el año como los de carpetas mensuales.
-                carpetas = [carpeta_anio, *sorted(
-                    carpeta for carpeta in carpeta_anio.iterdir()
-                    if carpeta.is_dir() and re.fullmatch(r"\d{2}", carpeta.name)
-                )]
-            for carpeta in carpetas:
-                if carpeta.is_dir():
-                    archivos.extend(
-                        archivo for archivo in carpeta.iterdir()
-                        if archivo.is_file() and archivo.suffix.lower() == ".xml"
-                    )
-    return sorted(archivos)
+
+def carpetas_cliente(config, cliente):
+    # Leer también la estructura anterior sin mover los originales del catálogo.
+    raiz = ruta_cliente(config, cliente)
+    anterior = config.carpeta_boveda / clave_segura(cliente)
+    raices = {raiz}
+    for marca in config.carpeta_boveda.glob("*/.conxml-cliente"):
+        if marca.parent != raiz and marca.is_file() and marca.read_text(encoding="utf-8") == cliente:
+            raices.add(marca.parent)
+    for direccion, carpeta in CARPETAS.items():
+        bases = [(ruta, True) for ruta in raices] + [(anterior / direccion, False)]
+        for base, nueva in bases:
+            for year in base.glob("[0-9][0-9][0-9][0-9]"):
+                grupo = year / carpeta if nueva else year
+                if not grupo.is_dir():
+                    continue
+                yield direccion, year.name, "", grupo
+                for item in grupo.iterdir():
+                    numero = item.name.split(". ", 1)[0]
+                    if item.is_dir() and re.fullmatch(r"[0-9]{1,2}", numero) and 1 <= int(numero) <= 12:
+                        yield direccion, year.name, numero.zfill(2), item
 
 
 def fechas_de_pago(archivo: Path) -> list[datetime]:
@@ -241,36 +287,17 @@ def fechas_de_pago(archivo: Path) -> list[datetime]:
     return []
 
 
-def filtrar_xmls_por_pago(archivos: list[Path], anio: str = "Todos", mes: str = "Todos") -> list[Path]:
+def filtrar_xmls_por_pago(archivos: list[Path], anio: str = "Todos", mes: FiltroMes = "Todos") -> list[Path]:
     return sorted(archivo for archivo in archivos if any(
         (anio == "Todos" or f"{fecha.year:04d}" == anio)
-        and (mes == "Todos" or f"{fecha.month:02d}" == mes)
+        and _incluye_mes(mes, f"{fecha.month:02d}")
         for fecha in fechas_de_pago(archivo)
     ))
 
 
 def periodos_disponibles(config: Config, cliente: str, por_fecha_pago: bool = False) -> tuple[list[str], list[str]]:
-    """Obtiene años y meses de las carpetas físicas de Emitidos/Recibidos."""
-    raiz = ruta_cliente(config, cliente)
-    anios: set[str] = set()
-    meses: set[str] = set()
+    periodos = list(carpetas_cliente(config, cliente))
     if por_fecha_pago:
-        for archivo in raiz.rglob("*"):
-            if archivo.is_file() and archivo.suffix.lower() == ".xml":
-                for fecha in fechas_de_pago(archivo):
-                    anios.add(f"{fecha.year:04d}")
-                    meses.add(f"{fecha.month:02d}")
-        return sorted(anios, reverse=True), sorted(meses)
-    for direccion in DIRECCIONES:
-        base = raiz / direccion
-        if not base.is_dir():
-            continue
-        for carpeta_anio in base.iterdir():
-            if not carpeta_anio.is_dir() or not re.fullmatch(r"\d{4}", carpeta_anio.name):
-                continue
-            anios.add(carpeta_anio.name)
-            meses.update(
-                carpeta_mes.name for carpeta_mes in carpeta_anio.iterdir()
-                if carpeta_mes.is_dir() and re.fullmatch(r"\d{2}", carpeta_mes.name)
-            )
-    return sorted(anios, reverse=True), sorted(meses)
+        fechas = [f for archivo in seleccionar_xmls(config, cliente) for f in fechas_de_pago(archivo)]
+        return sorted({str(f.year) for f in fechas}, reverse=True), sorted({f"{f.month:02d}" for f in fechas})
+    return sorted({y for _, y, _, _ in periodos}, reverse=True), sorted({m for _, _, m, _ in periodos if m})

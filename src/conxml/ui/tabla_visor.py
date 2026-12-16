@@ -44,7 +44,7 @@ class TablaVisor(tk.Frame):
             show_row_index=False, show_top_left=False,
             show_default_header_for_empty=False,
             default_row_height=27, default_header_height=30,
-            header_align='center', align='center', table_wrap='', header_wrap='',
+            header_align='center', align='center', table_wrap='', header_wrap='', allow_cell_overflow=False,
             show_vertical_grid=True, table_grid_fg='#E4EAF1',
             header_grid_fg='#DDE5EF', header_border_fg='#DDE5EF',
             display_selected_fg_over_highlights=False,
@@ -64,6 +64,17 @@ class TablaVisor(tk.Frame):
             index_bg=th.FONDO_ENTRADA, index_fg=th.TEXTO,
             alternate_color='#F4F7FA',
         )
+        # Margen para el redondeo acumulado de caracteres en pantallas Retina.
+        tabla = self.sheet.MT
+        medir = tabla.char_width_fn
+
+        def ancho_caracter(caracter):
+            cache = tabla.char_widths[tabla.table_font]
+            if caracter not in cache:
+                cache[caracter] = medir(caracter) + 1
+            return cache[caracter]
+
+        tabla.char_width_fn = ancho_caracter
         self.sheet.enable_bindings('single_select', 'drag_select', 'row_select',
                                    'column_select', 'select_all', 'arrowkeys',
                                    'shift_select', 'ctrl_select', 'copy',

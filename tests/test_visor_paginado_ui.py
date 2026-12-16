@@ -185,6 +185,7 @@ def test_cambiar_cliente_no_arrastra_seleccion_de_uuid_compartido(visor):
 def test_cambiar_vista_de_pagos_descarta_orden_de_columna_inexistente(visor):
     root, _, app, _ = visor
     with Catalogo(app.db_path) as cat:
+        cat.actualizar_cliente('A', 'Cliente A', 'EKU9003173C9')
         res = importar_carpeta(cat, Path(__file__).parent / 'fixtures', 'A')
         cat.guardar_seleccion_boveda('A', res.uuids)
     pagos = PantallaAdministracion(root, app, 'pagos')
