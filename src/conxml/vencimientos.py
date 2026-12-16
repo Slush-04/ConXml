@@ -5,7 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from conxml.sat.boveda_firma import certificado_guardado
-from conxml.servicios import carpeta, leer_certificado
+from conxml.servicios import archivos as archivos_servicio, leer_certificado
 
 PLAZOS = (90, 60, 30, 15, 7, 1)
 TIPOS = ("e.firma", "CSD", "Por identificar")
@@ -33,11 +33,9 @@ def revisar(config, clientes, plazo=30, tipos=None, ahora=None):
     for cliente in clientes:
         clave, nombre, rfc = (cliente[k] for k in ("clave", "nombre", "rfc"))
         try:
-            directorio = carpeta(config, clave, rfc, "certificados")
             firma = certificado_guardado(config, clave)
-            archivos = [firma] if firma.is_file() else []
-            if directorio.exists():
-                archivos.extend(p for p in directorio.iterdir() if p.suffix.lower() == ".cer")
+            archivos = [firma] if firma else []
+            archivos.extend(archivos_servicio(config, clave, rfc, "certificados"))
         except (ValueError, OSError) as exc:
             filas.append(Vigencia(nombre, rfc, "Revisar", detalle=str(exc)))
             continue

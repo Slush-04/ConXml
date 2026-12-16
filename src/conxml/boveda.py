@@ -7,18 +7,18 @@ pantalla de bóveda.
 from __future__ import annotations
 
 import json
-import filecmp
 import sqlite3
 import hashlib
-from contextlib import closing
+from contextlib import closing, nullcontext
 import re
-import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from conxml.cfdi import CFDIParseError, parse_comprobante, parse_pagos
 from conxml.config import Config
+from conxml.directorios import clave_segura, nombre_carpeta
+from conxml.pertenencia import PendienteRevision, direccion_comprobante, validar_comprobante
 
 DIRECCIONES = ("Recibidos", "Emitidos")
 CARPETA_MASIVO = "Masivo"
@@ -44,12 +44,6 @@ class ResultadoBoveda:
     detalle_errores: list[str] = field(default_factory=list)
 
 
-def clave_segura(valor: str) -> str:
-    """Convierte una clave visible en un nombre de carpeta estable."""
-    limpio = re.sub(r"[^A-Za-z0-9._-]+", "_", valor.strip())
-    return limpio.strip("._") or "sin-cliente"
-
-
 MESES_LARGOS = "Enero Febrero Marzo Abril Mayo Junio Julio Agosto Septiembre Octubre Noviembre Diciembre".split()
 CARPETAS = {"Emitidos": "Emitidas", "Recibidos": "Recibidas"}
 
@@ -60,8 +54,7 @@ def ruta_cliente(config: Config, cliente: str) -> Path:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='clientes'").fetchone():
                 fila = db.execute("SELECT nombre,rfc FROM clientes WHERE clave=?", (cliente,)).fetchone()
                 if fila and fila[1]:
-                    nombre = re.sub(r'[^\w .&-]+', '_', fila[0] or cliente).strip(' .')
-                    return config.carpeta_boveda / f"{nombre}_{clave_segura(fila[1])}"
+                    return config.carpeta_boveda / nombre_carpeta(fila[0] or cliente, fila[1])
     return config.carpeta_boveda / clave_segura(cliente)
 
 
@@ -71,6 +64,8 @@ def inicializar_boveda(config: Config, cliente: str) -> Path:
     # La clave estable permite localizar archivos después de editar el nombre.
     marcador = raiz / ".conxml-cliente"
     if not marcador.exists():
+        if (raiz / "e.firma").exists() or any(p.suffix.lower() in {".cer", ".key"} for p in raiz.iterdir()):
+            raise PendienteRevision("carpeta con e.firma antigua sin marca de dueño")
         try:
             with marcador.open("x", encoding="utf-8") as archivo:
                 archivo.write(cliente)
@@ -91,27 +86,23 @@ def rutas_masivo(config: Config, cliente: str) -> dict[str, Path]:
     return {direccion: raiz / direccion / CARPETA_MASIVO for direccion in DIRECCIONES}
 
 
-def procesar_masivo(config: Config, cliente: str, cliente_rfc: str = "") -> ResultadoBoveda:
+def procesar_masivo(config: Config, cliente: str, cliente_rfc: str = "",
+                    *, cliente_actual=None) -> ResultadoBoveda:
     """Migra XML de carpetas Masivo heredadas, sin perder archivos distintos."""
     resultado = ResultadoBoveda()
     for carpeta in rutas_masivo(config, cliente).values():
         if not carpeta.is_dir():
             continue
-        parcial = copiar_xmls(carpeta, config, cliente, cliente_rfc)
+        parcial = copiar_xmls(carpeta, config, cliente, cliente_rfc, _migrar=True,
+                              cliente_actual=cliente_actual)
         resultado.procesados += parcial.procesados
         resultado.copiados += parcial.copiados
         resultado.omitidos += parcial.omitidos
         resultado.errores += parcial.errores
         resultado.detalle_errores.extend(parcial.detalle_errores)
-        for archivo in carpeta.rglob("*.xml"):
-            try:
-                comprobante = parse_comprobante(archivo)
-                destino = carpeta_mes(ruta_cliente(config, cliente), direccion_comprobante(
-                    comprobante.emisor_rfc, cliente_rfc), comprobante.fecha) / archivo.name
-                if destino.is_file() and filecmp.cmp(archivo, destino, shallow=False):
-                    archivo.unlink()
-            except (OSError, CFDIParseError):
-                continue
+        resultado.archivos.extend(parcial.archivos)
+        if parcial.errores:
+            continue
         for subcarpeta in sorted(carpeta.rglob("*"), key=lambda ruta: len(ruta.parts), reverse=True):
             if subcarpeta.is_dir() and not any(subcarpeta.iterdir()):
                 subcarpeta.rmdir()
@@ -147,11 +138,25 @@ def ocultar_instrucciones_boveda(config: Config) -> None:
         return
 
 
-def direccion_comprobante(emisor_rfc: str | None, cliente_rfc: str | None) -> str:
-    """Clasifica un comprobante según el RFC del cliente seleccionado."""
-    if cliente_rfc and emisor_rfc and emisor_rfc.strip().upper() == cliente_rfc.strip().upper():
-        return "Emitidos"
-    return "Recibidos"
+def validar_xml(config, cliente, rfc, comprobante, *, migrar=False, conexion=None):
+    if not comprobante.uuid:
+        raise PendienteRevision("sin UUID")
+    if migrar:
+        antigua = config.carpeta_boveda / clave_segura(cliente)
+        marca = antigua / ".conxml-cliente"
+        if antigua.is_symlink() or marca.is_symlink() or (
+            marca.exists() and marca.read_text("utf-8") != cliente
+        ):
+            raise PendienteRevision("dueño de la carpeta antigua sin comprobar")
+    if conexion is None and not config.db_path.is_file():
+        return direccion_comprobante(comprobante.emisor_rfc, rfc, comprobante.receptor_rfc)
+    with (nullcontext(conexion) if conexion is not None else closing(sqlite3.connect(config.db_path))) as db:
+        if migrar:
+            claves = [c for c, in db.execute("SELECT clave FROM clientes")
+                      if clave_segura(c).casefold() == clave_segura(cliente).casefold()]
+            if claves != [cliente]:
+                raise PendienteRevision("carpeta antigua compartida")
+        return validar_comprobante(db, cliente, comprobante, rfc or "")
 
 
 def copiar_xmls(
@@ -159,6 +164,7 @@ def copiar_xmls(
     config: Config,
     cliente: str,
     cliente_rfc: str = "",
+    *, _migrar=False, cliente_actual=None,
 ) -> ResultadoBoveda:
     """Copia recursivamente XML válidos en ``Nombre_RFC/año/dirección/mes``."""
     origen = Path(origen)
@@ -168,31 +174,53 @@ def copiar_xmls(
         resultado.detalle_errores.append(f"No existe la carpeta: {origen}")
         return resultado
 
-    destino_base = inicializar_boveda(config, cliente)
     archivos = sorted(p for p in origen.rglob("*") if p.is_file() and p.suffix.lower() == ".xml")
+    db = config.db_path
+    with (closing(sqlite3.connect(db)) if db.is_file() else nullcontext()) as conexion:
+        return copiar_seleccion(archivos, config, cliente, cliente_rfc, conexion,
+                                migrar=_migrar, cliente_actual=cliente_actual)
+
+
+def copiar_seleccion(archivos, config, cliente, cliente_rfc, conexion, *, migrar=False, cliente_actual=None):
+    resultado = ResultadoBoveda()
+    raiz = None
+
+    def verificar(comprobante):
+        if cliente_actual and cliente_actual() != cliente:
+            raise PendienteRevision("cambió el cliente seleccionado")
+        return validar_xml(config, cliente, cliente_rfc, comprobante, migrar=migrar, conexion=conexion)
+
     for archivo in archivos:
         resultado.procesados += 1
         try:
-            comprobante = parse_comprobante(archivo)
-            if comprobante.uuid is None:
-                raise CFDIParseError(archivo, "sin UUID")
-            fecha = comprobante.fecha
-            direccion = direccion_comprobante(comprobante.emisor_rfc, cliente_rfc)
-            destino = carpeta_mes(destino_base, direccion, fecha)
+            if archivo.is_symlink() or (migrar and any(p.is_symlink() for p in archivo.parents)):
+                raise PendienteRevision("enlace simbólico")
+            contenido = archivo.read_bytes()
+            comprobante = parse_comprobante(archivo, contenido=contenido)
+            direccion = verificar(comprobante)
+            if raiz is None:
+                raiz = inicializar_boveda(config, cliente)
+            destino = carpeta_mes(raiz, direccion, comprobante.fecha)
             destino.mkdir(parents=True, exist_ok=True)
             salida = destino / archivo.name
-            if salida.exists() and not filecmp.cmp(archivo, salida, shallow=False):
-                digest = hashlib.sha256(archivo.read_bytes()).hexdigest()
-                salida = destino / f"{digest}.xml"
+            if salida.exists() and salida.read_bytes() != contenido:
+                salida = destino / f"{hashlib.sha256(contenido).hexdigest()}.xml"
+            verificar(comprobante)
+            marca = raiz / ".conxml-cliente"
+            if marca.is_symlink() or marca.read_text("utf-8") != cliente:
+                raise PendienteRevision("cambió el dueño de la Bóveda")
             if salida.exists():
-                if not filecmp.cmp(archivo, salida, shallow=False):
-                    raise ValueError("Conflicto de archivos")
-                resultado.archivos.append(salida)
+                if salida.is_symlink() or salida.read_bytes() != contenido:
+                    raise PendienteRevision("conflicto de archivos")
                 resultado.omitidos += 1
-                continue
-            shutil.copy2(archivo, salida)
+            else:
+                with salida.open("xb") as stream:
+                    stream.write(contenido)
+                resultado.copiados += 1
             resultado.archivos.append(salida)
-            resultado.copiados += 1
+            if migrar and archivo.read_bytes() == contenido and salida.read_bytes() == contenido:
+                verificar(comprobante)
+                archivo.unlink()
         except Exception as exc:  # noqa: BLE001 - un XML inválido no detiene el lote
             resultado.errores += 1
             resultado.detalle_errores.append(f"{archivo}: {exc}")

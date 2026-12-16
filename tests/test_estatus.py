@@ -15,6 +15,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 def _poblada(tmp_path):
     catalogo = Catalogo(tmp_path / "catalogo.db")
+    catalogo.crear_cliente("1", "1", "EKU9003173C9")
     importar_carpeta(catalogo, FIXTURES, "1")
     return catalogo
 
@@ -114,6 +115,7 @@ def test_lote_solo_cliente_seleccionado(tmp_path, monkeypatch):
         carpeta.mkdir(parents=True, exist_ok=True)
         for archivo in archivos:
             shutil.copy2(FIXTURES / archivo, carpeta / archivo)
+        catalogo.crear_cliente(cliente, cliente, "EKU9003173C9")
         importar_carpeta(catalogo, carpeta, cliente)
 
     importar_grupo("c1", grupo1, "1")

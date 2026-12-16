@@ -4,8 +4,8 @@ from dataclasses import dataclass
 from conxml import servicios
 from conxml.catalog.db import Catalogo
 from conxml.expediente import Duplicado
-from conxml.sat import autorizacion_periodica, portal_documentos
-from conxml.sat.boveda_firma import archivos_guardados as guardados, carpeta_boveda_firma
+from conxml.sat import portal_documentos
+from conxml.sat.boveda_firma import archivos_guardados
 from conxml.sat.acceso_portal import FormularioLocal
 from conxml.sat.descarga_masiva import CredencialEFirma, ErrorDescargaSAT
 
@@ -22,25 +22,6 @@ def crear_lote(clientes, tramites):
         Solicitud(c["clave"], c["rfc"], s) for c in clientes
         for s in tramites if s in portal_documentos.TRAMITES
     ))
-
-
-def archivos_guardados(config, cliente):
-    par = guardados(config, cliente)
-    if par:
-        return par if not any(p.is_symlink() for p in par) else None
-    try:
-        destino = carpeta_boveda_firma(config, cliente)
-        def archivos(carpeta):
-            return [p for p in carpeta.iterdir() if p.suffix.lower() in (".cer", ".key")]
-        if destino.exists() and archivos(destino):
-            return None
-        par = sorted(archivos(destino.parent))
-        if len(par) == 2 and all(p.is_file() and not p.is_symlink() for p in par):
-            cer, = [p for p in par if p.suffix.lower() == ".cer"]
-            key, = [p for p in par if p.suffix.lower() == ".key"]
-            return cer, key
-    except (ValueError, OSError):
-        return None
 
 
 def desbloquear(config, cliente, rfc, password):
@@ -62,7 +43,7 @@ def _activo(config, solicitud):
     return fila and fila["activo"] and fila["rfc"] == solicitud.rfc
 
 
-def consultar(config, solicitud, cancelar, desbloqueada=None, vista=None):
+def consultar(config, solicitud, cancelar, clave=None, vista=None):
     """Se ejecuta en el trabajador. No propagar excepciones del portal al diagnóstico."""
     fallo = portal_documentos.ResultadoPortal
     try:
@@ -73,20 +54,30 @@ def consultar(config, solicitud, cancelar, desbloqueada=None, vista=None):
         rutas = archivos_guardados(config, solicitud.cliente)
         if not rutas or any(p.is_symlink() for p in rutas):
             return fallo("Guarda la e.firma del cliente en Descargas SAT.")
-        if desbloqueada is None:
-            clave = autorizacion_periodica.clave_local(config, solicitud.cliente)
+        if cancelar.is_set():
+            return fallo("Detenido")
+        if not clave:
+            return fallo("Falta la contraseña de esta solicitud.")
+        try:
             fiel = desbloquear(config, solicitud.cliente, solicitud.rfc, clave)
-        else:
-            fiel = desbloquear(config, solicitud.cliente, solicitud.rfc, desbloqueada.clave)
-            if fiel != desbloqueada:
-                return fallo("Cambió la e.firma. Vuelve a desbloquearla.", fallo_acceso=True)
+        except ErrorDescargaSAT as exc:
+            return fallo(str(exc))
         if cancelar.is_set():
             return fallo("Detenido")
         return portal_documentos.solicitar(solicitud.servicio, solicitud.rfc, fiel=fiel, cancelar=cancelar, vista=vista)
     except ErrorDescargaSAT:
-        return fallo("Revisa la vigencia o usa Desbloquear para el lote.")
+        return fallo("Revisa el certificado, la vigencia y la contraseña.")
     except Exception:
         return fallo("No se pudo iniciar el trámite local.")
+
+
+def consultar_asistido(config, solicitud, cancelar, vista=None):
+    """Inicio manual en el navegador, sin acceso a las claves locales."""
+    if cancelar.is_set():
+        return portal_documentos.ResultadoPortal("Detenido")
+    if solicitud.servicio not in portal_documentos.TRAMITES or not solicitud.rfc or not _activo(config, solicitud):
+        return portal_documentos.ResultadoPortal("Revisa el cliente y su RFC.")
+    return portal_documentos.solicitar(solicitud.servicio, solicitud.rfc, cancelar=cancelar, vista=vista)
 
 
 def archivar(config, solicitud, resultado):

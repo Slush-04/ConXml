@@ -24,7 +24,7 @@ from conxml.catalog.db import Catalogo
 from conxml.catalog.importer import importar_carpetas
 from conxml.config import Config
 from conxml.archivos import abrir_local
-from conxml.sat.boveda_firma import carpeta_boveda_firma
+from conxml.sat.boveda_firma import carpeta_firmas
 from conxml.ui.iconos import icono
 from conxml.ui.tabla_visor import TablaVisor
 from conxml.ui import theme as th
@@ -145,7 +145,7 @@ class PantallaBoveda(ctk.CTkFrame):
 
     def _abrir_firma(self):
         try:
-            abrir_local(carpeta_boveda_firma(Config(), self.app.cliente_actual, crear=True))
+            abrir_local(carpeta_firmas(Config(), self.app.cliente_actual))
         except (ValueError, OSError) as exc:
             messagebox.showerror("e.firma local", str(exc), parent=self)
 
@@ -177,7 +177,8 @@ class PantallaBoveda(ctk.CTkFrame):
                 with Catalogo(self.app.db_path) as catalogo:
                     detalle = catalogo.obtener_cliente(cliente)
                 # La migración heredada puede leer muchos XML y modificar carpetas.
-                resultado = procesar_masivo(config, cliente, (detalle["rfc"] if detalle else "") or "")
+                resultado = procesar_masivo(config, cliente, (detalle["rfc"] if detalle else "") or "",
+                                           cliente_actual=lambda: self.app.cliente_actual)
                 anios, meses = periodos_disponibles(config, cliente)
                 self._cola_carga.put(("cliente", token, cliente, detalle, anios, meses, resultado))
             except Exception as exc:
@@ -222,6 +223,11 @@ class PantallaBoveda(ctk.CTkFrame):
                     _, _, cliente, detalle, anios, meses, _resultado = item
                     if cliente != self.app.cliente_actual:
                         continue
+                    if _resultado.errores:
+                        for mensaje in _resultado.detalle_errores:
+                            self.app.registro(f"Revisar migración de XML: {mensaje}")
+                        messagebox.showwarning("XML pendientes de revisión",
+                                               "\n".join(_resultado.detalle_errores[:3]), parent=self)
                     self._cliente_preparado = cliente
                     self._cliente_lbl.configure(text=f"Cliente activo: {detalle['nombre'] if detalle else cliente} ({cliente})")
                     if self._anio.get() not in {"Todos", *anios}:
@@ -526,13 +532,19 @@ class PantallaBoveda(ctk.CTkFrame):
         limpiar = ajustes.limpiar_al_leer.get() if ajustes else False
         self._detalles_usados = True; self.app.mostrar_detalles(True); self._resumen.mostrar("Cargando selección en el catálogo…")
         cliente = self.app.cliente_actual
-        self.app.ejecutar(lambda: self._run_carga(archivos, limpiar, cliente), self._presentar_carga, "Cargando XML seleccionados")
+        externo = self._origen_externo
+        self.app.ejecutar(lambda: self._run_carga(archivos, limpiar, cliente, externo), self._presentar_carga, "Cargando XML seleccionados")
 
-    def _run_carga(self, archivos: list[Path], limpiar: bool, cliente: str | None = None):
+    def _run_carga(self, archivos: list[Path], limpiar: bool, cliente: str | None = None, externo=None):
         cliente = cliente or self.app.cliente_actual
+        if externo is None:
+            externo = getattr(self, "_origen_externo", False)
         with Catalogo(self.app.db_path) as catalogo:
-            resultado = importar_carpetas(catalogo, archivos, cliente, limpiar_antes=limpiar)
-            catalogo.guardar_seleccion_boveda(cliente, resultado.uuids)
+            resultado = importar_carpetas(catalogo, archivos, cliente, limpiar_antes=limpiar,
+                                           cliente_actual=lambda: self.app.cliente_actual,
+                                           copiar_a=Config() if externo else None)
+            if resultado.uuids and not limpiar:
+                catalogo.guardar_seleccion_boveda(cliente, resultado.uuids)
             return resultado
 
     def _presentar_carga(self, resultado) -> None:

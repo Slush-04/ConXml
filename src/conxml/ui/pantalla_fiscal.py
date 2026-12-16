@@ -116,7 +116,8 @@ class PantallaExpediente(PanelFiscal):
         super().__init__(parent, app, "Expediente fiscal",
             "Guarda PDF o .cer en Entrada fiscal. Cada minuto, con ConXml abierto, se copian al cliente identificado por RFC. Los originales se conservan.",
             {"Documento": 155, "Periodo": 80, "Importado": 135, "Archivo": 320})
-        self.barra.agregar(BotonPrimario(self.barra, "Importar archivos", self.importar))
+        self.barra.agregar(BotonPrimario(self.barra, "Descargas SAT", lambda: app.navegar("cola_sat")))
+        self.barra.agregar(BotonSecundario(self.barra, "Importar archivos", self.importar))
         self.barra.agregar(BotonSecundario(self.barra, "Entrada fiscal",
                                           lambda: self._abrir(self.control.entrada, True)))
         self.barra.agregar(BotonSecundario(self.barra, "Procesar ahora", self.procesar))

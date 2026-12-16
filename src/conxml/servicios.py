@@ -5,7 +5,7 @@ import re
 
 from cryptography import x509
 
-from conxml.expediente import clasificar, guardar, leer_pdf, raiz
+from conxml.expediente import clasificar, guardar, leer_pdf, rutas_servicio
 from conxml.sat.descarga_masiva import _rfc_certificado
 
 PORTAL = "https://www.sat.gob.mx/portal/public/tramites/"
@@ -19,7 +19,14 @@ SERVICIOS = {
 def carpeta(config, cliente, rfc, servicio):
     if servicio not in SERVICIOS:
         raise ValueError("Trámite desconocido.")
-    return raiz(config, cliente, rfc) / servicio
+    return next(rutas_servicio(config, cliente, rfc, servicio))
+
+
+def archivos(config, cliente, rfc, servicio):
+    extension = ".cer" if servicio == "certificados" else ".pdf"
+    return sorted((p for ruta in rutas_servicio(config, cliente, rfc, servicio)
+                   if ruta.is_dir() for p in ruta.iterdir() if p.suffix.lower() == extension
+                   and not p.is_symlink() and p.is_file()), key=lambda p: p.name, reverse=True)
 
 
 def leer_certificado(datos, rfc):

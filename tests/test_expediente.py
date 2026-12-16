@@ -11,7 +11,7 @@ from reportlab.pdfgen.canvas import Canvas
 from conxml import expediente, vencimientos
 from conxml.catalog.db import Catalogo
 from conxml.config import Config
-from conxml.sat.boveda_firma import carpeta_firma
+from conxml.sat.boveda_firma import carpeta_boveda_firma
 
 RFC = "ABC010101AA1"
 OTRO = "DEFG020202BB2"
@@ -58,7 +58,7 @@ def test_clasificar(config, texto, categoria):
     ruta = pdf(config.base / "test.pdf", texto, OTRO)
     res = expediente.archivar(config, CLIENTES, ruta)
     assert res.estado == "Archivado"
-    assert res.destino.parent == expediente.raiz(config, "b", OTRO) / categoria
+    assert res.destino.parent == expediente.raiz(config, "b", OTRO) / expediente.CARPETAS[categoria]
     assert ruta.read_bytes() == res.destino.read_bytes()
     assert expediente.archivar(config, CLIENTES, ruta).estado == "Duplicado"
     assert not expediente.listar(config, "a", RFC)
@@ -79,8 +79,7 @@ def test_periodo_y_ambiguos(config):
 
 
 def test_monitor(config):
-    firma = carpeta_firma(config, "a") / "certificado.cer"
-    firma.parent.mkdir(parents=True)
+    firma = carpeta_boveda_firma(config, "a", crear=True) / "certificado.cer"
     firma.write_bytes(cer(10))
     for i, datos in enumerate([firma.read_bytes(), cer(-1), cer(95), cer(99, inicio=2)]):
         ruta = config.base / f"{i}.cer"

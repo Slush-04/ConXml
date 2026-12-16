@@ -168,9 +168,10 @@ def test_retencion_desde_creacion_y_conserva_boveda(config, tmp_path):
     assert paquetes_locales(config, 'C1', 'NUEVA')
     assert archivo.read_text() == 'conservar'
     destino = tmp_path / 'salida.zip'
-    exportar_paquetes(paquetes_locales(config, 'C1', 'NUEVA'), destino)
+    contexto = dict(config=config, cliente='C1', solicitud='NUEVA')
+    exportar_paquetes(paquetes_locales(config, 'C1', 'NUEVA'), destino, **contexto)
     assert destino.read_bytes() == paquete_xml()
-    exportar_paquetes(paquetes_locales(config, 'C1', 'NUEVA'), tmp_path / 'xml', xml=True)
+    exportar_paquetes(paquetes_locales(config, 'C1', 'NUEVA'), tmp_path / 'xml', xml=True, **contexto)
     assert list((tmp_path / 'xml').rglob('*.xml'))
 
 

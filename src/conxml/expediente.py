@@ -10,7 +10,8 @@ import unicodedata
 from cryptography import x509
 import pypdfium2 as pdfium
 
-from conxml.boveda import MESES_LARGOS, clave_segura
+from conxml.boveda import MESES_LARGOS
+from conxml.directorios import CARPETAS, carpeta_cliente, clave_segura, comprobar
 from conxml.sat.descarga_masiva import _rfc_certificado
 
 CATEGORIAS = {
@@ -33,7 +34,35 @@ PATRON_RFC = re.compile(rf"(?<![A-ZÑ&]){RFC.pattern}(?![A-Z0-9])")
 def raiz(config, cliente, rfc):
     if not cliente or not RFC.fullmatch(rfc):
         raise ValueError("Selecciona un cliente con RFC válido en Cambiar cliente.")
-    return config.base / "clientes" / clave_segura(cliente) / "servicios" / rfc
+    return carpeta_cliente(config, cliente, rfc) / "Servicios"
+
+
+def _anteriores(base, cliente, rfc):
+    # Tras editar el nombre, consultar también el expediente del mismo dueño y RFC.
+    for ruta in base.parent.parent.glob(f"*_{clave_segura(rfc)}"):
+        if ruta.is_symlink() or not ruta.is_dir() or ruta.samefile(base.parent):
+            continue
+        marca = ruta / ".conxml-cliente"
+        if not marca.is_symlink() and marca.is_file() and marca.read_text("utf-8") == cliente:
+            yield ruta / "Servicios"
+
+
+def rutas_servicio(config, cliente, rfc, categoria, base=None, anteriores=None):
+    base = base or raiz(config, cliente, rfc)
+    yield comprobar(config.base, base / CARPETAS[categoria])
+    if anteriores is None:
+        anteriores = _anteriores(base, cliente, rfc)
+    for anterior in anteriores:
+        ruta = comprobar(config.base, anterior / CARPETAS[categoria])
+        if ruta.is_dir():
+            yield ruta
+    # Compatibilidad de lectura con los expedientes previos, sin mover originales.
+    antigua = config.base / "clientes" / clave_segura(cliente) / "servicios" / rfc / categoria
+    if antigua.is_dir():
+        comprobar(config.base, antigua)
+        marca = comprobar(config.base, antigua.parents[2] / ".conxml-cliente")
+        if not marca.exists() or marca.read_text("utf-8") == cliente:
+            yield antigua
 
 
 def leer_pdf(datos):
@@ -98,14 +127,19 @@ class Documento:
 def listar(config, cliente, rfc):
     base = raiz(config, cliente, rfc)
     documentos = []
+    anteriores = list(_anteriores(base, cliente, rfc))
     for categoria in CATEGORIAS:
-        carpeta = base / categoria
-        for archivo in carpeta.rglob("*.cer" if categoria == "certificados" else "*.pdf"):
-            if archivo.is_symlink() or not archivo.is_file() or not archivo.resolve().is_relative_to(base.resolve()):
-                continue
-            partes = archivo.relative_to(carpeta).parts[:-1]
-            documentos.append(Documento(archivo, categoria, "-".join(partes),
-                                         datetime.fromtimestamp(archivo.stat().st_mtime)))
+        for carpeta in rutas_servicio(config, cliente, rfc, categoria, base, anteriores):
+            for archivo in carpeta.rglob("*.cer" if categoria == "certificados" else "*.pdf"):
+                if archivo.is_symlink() or not archivo.is_file() or not archivo.resolve().is_relative_to(carpeta):
+                    continue
+                partes = archivo.relative_to(carpeta).parts[:-1]
+                periodo_archivo = "-".join(partes)
+                if not partes:
+                    coincidencia = re.search(r"_periodo_(\d{4}(?:-\d{2})?)_", archivo.name)
+                    periodo_archivo = coincidencia[1] if coincidencia else ""
+                documentos.append(Documento(archivo, categoria, periodo_archivo,
+                                             datetime.fromtimestamp(archivo.stat().st_mtime)))
     return sorted(documentos, key=lambda d: d.fecha, reverse=True)
 
 
@@ -157,15 +191,17 @@ def guardar(config, cliente, rfc, categoria, datos, fecha=""):
     base = raiz(config, cliente, rfc)
     extension = ".cer" if categoria == "certificados" else ".pdf"
     huella = sha256(datos).hexdigest()[:16]
-    if any(base.glob(f"**/*_{huella}{extension}")):
+    rutas = list(rutas_servicio(config, cliente, rfc, categoria, base))
+    if any(any(r.rglob(f"*_{huella}{extension}")) for r in rutas):
         raise Duplicado(f"{rfc} · Este archivo ya está en el expediente.")
-    destino = base / categoria
+    destino = rutas[0]
+    sufijo = ""
     if fecha and categoria not in {"opinion", "constancia", "certificados"}:
         if not re.fullmatch(r"\d{4}(-\d{2})?", fecha):
             raise ValueError("Periodo no válido.")
-        destino = destino.joinpath(*fecha.split("-"))
+        sufijo = f"_periodo_{fecha}"
     destino.mkdir(parents=True, exist_ok=True, mode=0o700)
-    ruta = destino / f"{datetime.now():%Y%m%d_%H%M%S}_{rfc}_{categoria}_{huella}{extension}"
+    ruta = destino / f"{datetime.now():%Y%m%d_%H%M%S}_{rfc}_{categoria}{sufijo}_{huella}{extension}"
     # El monitor y la lista de documentos solo deben ver copias completas.
     with tempfile.NamedTemporaryFile(dir=destino, prefix=".expediente-", delete=False) as archivo:
         temporal = Path(archivo.name)

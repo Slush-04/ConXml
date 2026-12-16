@@ -1,4 +1,4 @@
-"""Trámites asistidos del SAT por cliente."""
+"""Descargas del SAT e historial local por cliente."""
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox
@@ -12,7 +12,8 @@ from conxml.catalog.db import Catalogo
 from conxml.config import Config
 from conxml.expediente import Duplicado
 from conxml.sat import portal_documentos
-from conxml.sat.boveda_firma import certificado_guardado
+from conxml.sat.boveda_firma import certificado_guardado, archivos_guardados
+from conxml.ui.modo_sat import ModoSAT, SEMI
 from conxml.ui import theme as th
 from conxml.ui.widgets import BarraAdaptable, BotonPrimario, BotonSecundario, Encabezado, PanelCard, texto_adaptable
 
@@ -41,40 +42,63 @@ class PantallaServicio(ctk.CTkFrame):
                    "Sin cliente seleccionado").pack(fill="x")
         try:
             self.ruta = servicios.carpeta(self.configuracion, self.cliente, self.rfc, self.servicio)
-            archivos = sorted(self.ruta.glob("*.cer" if self.cer else "*.pdf"), reverse=True)
+            archivos = servicios.archivos(self.configuracion, self.cliente, self.rfc, self.servicio)
         except (ValueError, OSError) as exc:
             self._texto(self.cuerpo, str(exc))
             BotonPrimario(self.cuerpo, "Cambiar cliente", self.app.cambiar_cliente).pack(anchor="w")
             return
-        panel = PanelCard(self.cuerpo)
-        panel.pack(fill="x", pady=14)
-        if self.cer:
-            ayuda = ("Recupera tu e.firma o sello digital en el SAT e importa solo el archivo .cer. "
-                     "La vigencia se calcula por fecha. Consulta el SAT para verificar revocaciones.")
-        else:
-            ayuda = ("Usa la e.firma local para automatizar el acceso. En Acceso asistido, inicia sesión en el SAT. "
-                     "ConXml intentará generar y archivar el documento. Si el portal muestra una opción "
-                     "de descarga, puedes pulsarla en esa misma ventana. Ciérrala para cancelar.")
-        self._texto(panel, ayuda)
-        barra = BarraAdaptable(panel)
-        barra.pack(fill="x", padx=14, pady=(0, 14))
-        if self.cer:
-            barra.agregar(BotonPrimario(barra, "Abrir portal SAT", self._portal))
-        else:
-            barra.agregar(BotonPrimario(barra, "Usar e.firma local", self._cola))
-            solicitar = barra.agregar(BotonSecundario(barra, "Acceso asistido", self._solicitar))
-            self.botones.append(solicitar)
-            if self.app._ocupada:
-                solicitar.configure(state="disabled")
-            barra.agregar(BotonSecundario(barra, "Abrir portal SAT", self._portal))
-        barra.agregar(BotonSecundario(barra, "Importar .cer" if self.cer else "Importar PDF",
-                        self._importar))
-        barra.agregar(BotonSecundario(barra, "Abrir carpeta", self._carpeta))
         firma = certificado_guardado(self.configuracion, self.cliente)
-        if self.cer and firma.is_file():
+        if self.cer and firma and firma not in archivos:
             archivos.insert(0, firma)
-        self._texto(self.cuerpo, f"Expediente local  ·  {len(archivos)} archivos" if archivos
-                    else "Todavía no hay archivos para este trámite.")
+        fechas = {}
+        for ruta in archivos:
+            try:
+                fechas[ruta] = ruta.stat().st_mtime
+            except OSError:
+                continue
+        archivos = sorted(fechas, key=fechas.get, reverse=True)
+        resumen = PanelCard(self.cuerpo, fondo=th.PRIMARIO_FONDO, border_width=0)
+        resumen.pack(fill="x", pady=(12, 6))
+        ultima = "Sin documentos guardados"
+        if archivos:
+            ultima = f"Último archivo local   ·   {datetime.fromtimestamp(fechas[archivos[0]]):%d/%m/%Y  %H:%M}"
+            BotonSecundario(resumen, "Abrir último", lambda: self._abrir(archivos[0])).pack(side="right", padx=14)
+        self._texto(resumen, ultima)
+        if self.cer:
+            panel = PanelCard(self.cuerpo)
+            panel.pack(fill="x", pady=6)
+            self._texto(panel, "Recupera certificados en el SAT e importa solo archivos .cer. Consulta la vigencia de e.firma y sellos digitales en el monitor.")
+            barra = BarraAdaptable(panel)
+            barra.pack(fill="x", padx=14, pady=(0, 14))
+            barra.agregar(BotonPrimario(barra, "Recuperar en SAT", self._portal))
+            barra.agregar(BotonSecundario(barra, "Ver vencimientos", lambda: self.app.navegar("vencimientos")))
+        else:
+            self.firma_local = bool(archivos_guardados(self.configuracion, self.cliente))
+            self.modo = ModoSAT(self.cuerpo, self._actualizar_modo)
+            self.modo.pack(fill="x", pady=6)
+            barra = BarraAdaptable(self.modo)
+            barra.pack(fill="x", padx=16, pady=(0, 14))
+            self.descargar = barra.agregar(BotonPrimario(barra, "Descargar PDF", self._descargar))
+            self.botones.append(self.descargar)
+            barra.agregar(BotonSecundario(barra, "Preparar lote", self._cola))
+            self.indicador = barra.agregar(ctk.CTkLabel(barra, corner_radius=8, height=30,
+                text="  e.firma local disponible  " if self.firma_local else "  Sin e.firma local  ",
+                text_color=th.VERDE if self.firma_local else th.TEXTO_SECUNDARIO,
+                fg_color=th.VERDE_FONDO if self.firma_local else th.FONDO_ENTRADA))
+            if not self.firma_local:
+                self.modo.elegir(SEMI)
+            self._actualizar_modo()
+        herramientas = BarraAdaptable(self.cuerpo)
+        herramientas.pack(fill="x", pady=(8, 2))
+        herramientas.agregar(BotonSecundario(herramientas, "Importar .cer" if self.cer else "Importar PDF", self._importar))
+        herramientas.agregar(BotonSecundario(herramientas, "Abrir carpeta", self._carpeta))
+        herramientas.agregar(BotonSecundario(herramientas, "Expediente fiscal", lambda: self.app.navegar("expediente")))
+        if not self.cer:
+            herramientas.agregar(BotonSecundario(herramientas, "Portal del SAT", self._portal))
+        ctk.CTkLabel(self.cuerpo, text=f"Historial local  ·  {len(archivos)}", text_color=th.TEXTO,
+                     font=(th.FUENTE, 16, "bold")).pack(anchor="w", pady=(16, 4))
+        if not archivos:
+            self._texto(self.cuerpo, "Aquí aparecerán los documentos que descargues o importes.")
         for ruta in archivos:
             tarjeta = PanelCard(self.cuerpo)
             tarjeta.pack(fill="x", pady=4)
@@ -84,7 +108,7 @@ class PantallaServicio(ctk.CTkFrame):
                     if ruta == firma:
                         detalle = "e.firma guardada  ·  " + detalle
                 else:
-                    detalle = f"Importado el {datetime.fromtimestamp(ruta.stat().st_mtime):%d/%m/%Y %H:%M}"
+                    detalle = f"Guardado el {datetime.fromtimestamp(fechas[ruta]):%d/%m/%Y %H:%M}"
                 BotonSecundario(tarjeta, "Abrir", lambda p=ruta: self._abrir(p)).pack(
                     side="right", padx=12)
             except (OSError, ValueError, RuntimeError) as exc:
@@ -97,9 +121,32 @@ class PantallaServicio(ctk.CTkFrame):
         label.pack(fill="x", padx=14, pady=12)
         texto_adaptable(label, parent, 180 if "\n" in texto else 32)
 
+    def _actualizar_modo(self):
+        falta = self.modo.automatica and not self.firma_local
+        self.descargar.configure(text="Configurar e.firma" if falta else "Descargar PDF",
+                                 state="disabled" if self.app._ocupada else "normal")
+
     def _cola(self):
         self.app.navegar("cola_sat")
-        self.app._pantalla_actual.preparar(self.servicio)
+        panel = self.app._pantalla_actual
+        if panel.activa:
+            return None
+        panel.preparar(self.servicio, self.modo.selector.get())
+        return panel
+
+    def _descargar(self):
+        if self.app._ocupada or self.app.cliente_actual != self.cliente:
+            return
+        if not self.modo.automatica:
+            self._solicitar()
+            return
+        if not self.firma_local:
+            self.app.navegar("descargas")
+            return
+        panel = self._cola()
+        if panel and [(c["clave"], c["rfc"]) for c in panel._seleccion()] == [(self.cliente, self.rfc)]:
+            panel.visible.select()
+            panel.iniciar()
 
     def _solicitar(self):
         cliente, rfc, tramite = self.cliente, self.rfc, self.servicio

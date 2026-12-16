@@ -21,7 +21,7 @@ def test_firma_local_por_cliente(tmp_path: Path, monkeypatch):
     assert archivos_guardados(config, "CLI-2") is None
     assert guardados[0].read_bytes() == b"certificado"
     assert guardados[1].read_bytes() == b"llave"
-    assert sorted(p.name for p in carpeta_firma(config, "CLI-1").iterdir()) == ["certificado.cer", "llave_privada.key"]
+    assert sorted(p.name for p in carpeta_firma(config, "CLI-1").iterdir() if p.suffix) == ["certificado.cer", "llave_privada.key"]
     if os.name == "posix":
         assert guardados[1].stat().st_mode & 0o077 == 0
 
@@ -40,7 +40,10 @@ def test_boveda_efirma_nombres_originales_y_aislamiento(tmp_path, monkeypatch):
         db.crear_cliente("a", "Demo", "ABC010101AA1")
         db.crear_cliente("b", "Otro", "DEF020202BB2")
     carpeta = carpeta_boveda_firma(cfg, "a", crear=True)
-    assert carpeta == tmp_path / "boveda" / "Demo_ABC010101AA1" / "e.firma"
+    assert carpeta.parent.parent == cfg.base / "e.firma"
+    with Catalogo(cfg.db_path) as db:
+        db.actualizar_cliente("a", "Renombrado", "ABC010101AA1")
+    assert carpeta_boveda_firma(cfg, "a") == carpeta
     if os.name == "posix":
         assert carpeta.stat().st_mode & 0o077 == 0
     cer = carpeta / "00001002.CER"

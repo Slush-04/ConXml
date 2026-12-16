@@ -247,3 +247,45 @@ def test_recursos_32d_aislados(monkeypatch):
     recursos.recurso(ruta)
     assert ruta.abort.call_count == 2
     cliente.assert_called_once()
+
+
+def test_constancia_manual_misma_sesion(navegador):
+    from threading import Event
+    datos = pdf("Constancia de situación fiscal")
+    mensajes, rutas = [], []
+    vista = SimpleNamespace(pausa=Event(), mostrar=lambda pagina: None, informar=mensajes.append)
+    login = "https://login.siat.sat.gob.mx/nidp/idff/sso"
+
+    def simular(route):
+        url = route.request.url
+        rutas.append(url)
+        if url == portal.TRAMITES["constancia"]:
+            html = f"<script>location.replace('{login}')</script>"
+        elif url == login:
+            html = """<button id="buttonFiel" onclick="location.href='?firma'">e.firma</button>"""
+        elif url == login + "?firma":
+            html = """<input id="tokenuuid" value="abc"><form method="post" id="certform">
+                <input type="hidden" name="guid" value="abc"><input type="hidden" name="token">
+                <input type="hidden" name="jcaptcha"></form><input id="jcaptchainput" type="text">
+                <script>setTimeout(()=>location.href='https://www.sat.gob.mx/generar',700)</script>"""
+        elif url.endswith("/generar"):
+            html = """<button onclick="location.href='/pdf'">Generar Constancia</button>"""
+        elif url.endswith("/pdf"):
+            return route.fulfill(content_type="application/pdf", body=datos,
+                headers={"Content-Disposition": "attachment; filename=doc.pdf"})
+        else:
+            return route.abort()
+        route.fulfill(content_type="text/html", body=html)
+
+    navegador.route("**/*", simular)
+    from threading import Timer
+    cancelar = Event()
+    limite = Timer(12, cancelar.set)
+    limite.start()
+    try:
+        res = portal._tramitar(navegador, "constancia", RFC, fiel=object(), vista=vista, cancelar=cancelar)
+    finally:
+        limite.cancel()
+    assert res.pdf == datos
+    assert any("Completa el acceso" in m for m in mensajes)
+    assert rutas.count(login) == rutas.count("https://www.sat.gob.mx/pdf") == 1

@@ -33,6 +33,7 @@ def test_copia_xml_organizada_por_direccion_y_periodo(tmp_path, monkeypatch):
     assert periodos_disponibles(config, "CLI-1") == (["2024"], ["02"])
 
     with Catalogo(tmp_path / "catalogo.db") as catalogo:
+        catalogo.crear_cliente("CLI-1", "CLI-1", "EKU9003173C9")
         carga = importar_carpetas(catalogo, [ruta], "CLI-1", limpiar_antes=True)
         assert carga.insertados == 1
 

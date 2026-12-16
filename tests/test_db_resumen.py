@@ -10,6 +10,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 def test_clientes_y_conteo_estatus(tmp_path):
     catalogo = Catalogo(tmp_path / "catalogo.db")
+    catalogo.crear_cliente("cliente b", "cliente b", "EKU9003173C9")
     importar_carpeta(catalogo, FIXTURES, "cliente b")
 
     assert catalogo.clientes() == ["cliente b"]
@@ -51,10 +52,12 @@ def test_resumen_aisla_clientes_e_incluye_uuid_compartidos(tmp_path):
     from conxml.cfdi import parse_comprobante
 
     with Catalogo(tmp_path / "catalogo.db") as cat:
+        cat.crear_cliente("A", "A", "EKU9003173C9")
         importar_carpeta(cat, FIXTURES, "A")
         compartido = parse_comprobante(FIXTURES / "ingreso_iva.xml")
+        cat.crear_cliente("B", "B", "EKU9003173C9")
         cat.insert_comprobante("B", compartido)
-        cat.crear_cliente("VACIO", "Sin XML")
+        cat.crear_cliente("VACIO", "Sin XML", "ABC010101AA1")
         cat.asignar_estatus(compartido.uuid, "Vigente")
         cat.conn.execute("UPDATE comprobantes SET estatus = '' WHERE tipo_comprobante = 'E'")
         cat.registrar_error("ajeno.xml", "Error de otra importación")
@@ -77,7 +80,7 @@ def test_resumen_aisla_clientes_e_incluye_uuid_compartidos(tmp_path):
 
 def test_resumen_solicitudes_solo_pendientes_del_cliente(tmp_path):
     with Catalogo(tmp_path / "catalogo.db") as cat:
-        cat.crear_cliente("A", "Cliente A")
+        cat.crear_cliente("A", "Cliente A", "ABC010101AA1")
         for i, (cliente, estado, recuperado) in enumerate([
             ("A", 1, False), ("A", 2, False), ("A", 3, False),
             ("A", 3, True), ("A", 4, False), ("A", 5, False),

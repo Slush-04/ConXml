@@ -25,6 +25,7 @@ def catalogo(tmp_path):
         "pago_rep_multiple.xml",
     ]:
         shutil.copy2(FIXTURES / nombre, carpeta / nombre)
+    lib.crear_cliente("1", "1", "EKU9003173C9")
     importar_carpeta(lib, carpeta, "1")
     for fila in lib.consulta():
         lib.asignar_estatus(fila["uuid"], "Vigente")

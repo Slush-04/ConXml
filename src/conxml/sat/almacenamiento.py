@@ -17,12 +17,21 @@ class ResultadoGuardado:
     errores: int = 0
     archivos: list[Path] = field(default_factory=list)
     zip_guardado: Path | None = None
+    detalle_errores: list[str] = field(default_factory=list)
 
 
 def guardar_paquete(
     contenido: bytes, config: Config, cliente: str, rfc: str,
     solicitud: str, paquete: str, *, modo: str,
 ) -> ResultadoGuardado:
+    if modo not in {"zip", "organizado"}:
+        raise ValueError("Modo de descarga desconocido")
+    with tempfile.TemporaryDirectory(prefix="conxml-sat-") as temporal:
+        guardar_paquete_zip(contenido, temporal)
+        copia = copiar_xmls(temporal, config, cliente, rfc)
+    if copia.errores:
+        return ResultadoGuardado(copia.copiados, copia.errores, copia.archivos,
+                                 detalle_errores=copia.detalle_errores)
     destino_zip = None
     if modo == "zip":
         carpeta = config.carpeta_zip_sat / clave_segura(cliente) / clave_segura(solicitud)
@@ -38,9 +47,4 @@ def guardar_paquete(
         finally:
             Path(nombre).unlink(missing_ok=True)
         destino_zip = destino
-    elif modo != "organizado":
-        raise ValueError("Modo de descarga desconocido")
-    with tempfile.TemporaryDirectory(prefix="conxml-sat-") as temporal:
-        guardar_paquete_zip(contenido, temporal)
-        copia = copiar_xmls(temporal, config, cliente, rfc)
-        return ResultadoGuardado(copia.copiados, copia.errores, copia.archivos, destino_zip)
+    return ResultadoGuardado(copia.copiados, copia.errores, copia.archivos, destino_zip)

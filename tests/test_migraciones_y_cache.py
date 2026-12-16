@@ -97,6 +97,7 @@ def test_aperturas_concurrentes_solo_migran_una_vez(tmp_path, monkeypatch):
 
 def preparar(ruta):
     with Catalogo(ruta) as cat:
+        cat.crear_cliente("A", "A", "EKU9003173C9")
         res = importar_carpeta(cat, FIXTURES, 'A')
         cat.guardar_seleccion_boveda('A', res.uuids)
     return ruta
@@ -206,6 +207,7 @@ def test_cambios_durante_lectura_no_mezclan_revisiones(tmp_path, monkeypatch):
 def test_reparar_asociaciones_invalida_los_resultados_anteriores(tmp_path):
     ruta = preparar(tmp_path / 'cat.db')
     with Catalogo(ruta) as cat:
+        cat.crear_cliente("B", "B", "EKU9003173C9")
         res = importar_carpeta(cat, FIXTURES / 'ingreso_iva.xml', 'B')
         cat.guardar_seleccion_boveda('B', res.uuids)
     cache, q = {}, ConsultaVisor('B', 'cfdi40')

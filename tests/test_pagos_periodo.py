@@ -57,6 +57,8 @@ def test_boveda_busca_fecha_pago_fuera_de_carpetas_y_filtra_cada_pago(tmp_path, 
     anios, meses = periodos_disponibles(config, "A", por_fecha_pago=True)
     assert anio in anios and mes in meses
     with Catalogo(config.db_path) as cat:
+        cat.crear_cliente("A", "A", "EKU9003173C9")
+        cat.crear_cliente("B", "B", "COSC8001137TA")
         resultado = importar_carpetas(cat, seleccion, "A")
         importar_carpetas(cat, seleccion, "B")
         cat.guardar_seleccion_boveda("A", resultado.uuids, periodo_pago=(anio, mes))
@@ -89,6 +91,7 @@ def test_boveda_busca_fecha_pago_fuera_de_carpetas_y_filtra_cada_pago(tmp_path, 
 def test_rango_fecha_pago_incluye_fin_del_dia_sin_usar_emision(tmp_path):
     archivo = crear_rep(tmp_path / "origen")
     with Catalogo(tmp_path / "cat.db") as cat:
+        cat.crear_cliente("A", "A", "EKU9003173C9")
         res = importar_carpetas(cat, [archivo, FIXTURES / "pago_rep_basico.xml"], "A")
         cat.guardar_seleccion_boveda("A", res.uuids)
         rango = dict(desde_pago="2026-11-01", hasta_pago="2026-11-30")
@@ -104,6 +107,7 @@ def test_rango_fecha_pago_incluye_fin_del_dia_sin_usar_emision(tmp_path):
 def test_factura_ppd_se_consulta_por_pago_relacionado_aunque_se_emita_antes(tmp_path):
     archivo = crear_rep(tmp_path / "origen")
     with Catalogo(tmp_path / "cat.db") as cat:
+        cat.crear_cliente("A", "A", "EKU9003173C9")
         res = importar_carpetas(cat, [archivo, FIXTURES / "ingreso_traslados_mult.xml"], "A")
         cat.guardar_seleccion_boveda("A", res.uuids)
         rango = dict(desde_pago="2026-11-01", hasta_pago="2026-11-30")
@@ -176,6 +180,8 @@ def test_ui_boveda_y_todas_las_vistas_respetan_periodo_del_pago(tmp_path, monkey
         boveda = PantallaBoveda(root, app)
         for clave, modo in (("admin40", "cfdi40"), ("pagos", "pagos"), ("nomina", "nomina")):
             app._pantallas[clave] = PantallaAdministracion(root, app, modo)
+        with Catalogo(app.db_path) as cat:
+            cat.crear_cliente("A", "A", "EKU9003173C9")
         archivo = crear_rep(tmp_path / "origen")
         copiar_xmls(archivo.parent, Config(), "A", "EKU9003173C9")
         boveda._cliente_preparado = "A"

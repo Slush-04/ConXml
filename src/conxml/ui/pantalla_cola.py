@@ -1,7 +1,7 @@
 """Selección explícita y seguimiento de trámites locales con e.firma."""
 from collections import deque
 from threading import Event
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import simpledialog, ttk
 
 import customtkinter as ctk
 
@@ -9,8 +9,8 @@ from conxml.catalog.db import Catalogo
 from conxml.config import Config
 from conxml.sat import cola_tramites as cola
 from conxml.sat.cola_tramites import archivos_guardados
-from conxml.sat.descarga_masiva import ErrorDescargaSAT
 from conxml.ui import theme as th
+from conxml.ui.modo_sat import AUTO, ModoSAT
 from conxml.ui.widgets import BarraAdaptable, BotonPrimario, BotonSecundario, Encabezado, PanelCard, texto_adaptable
 
 
@@ -20,25 +20,27 @@ class PantallaCola(ctk.CTkFrame):
         self.app = app
         self.configuracion = Config()
         self.clientes = {}
-        self.desbloqueadas = {}
         self.estados = {}
         self.pendientes = deque()
         self.cancelar = Event()
         self.activa = False
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=1)
-        Encabezado(self, "Cola de trámites",
-            "El formulario oficial del SAT usa tu e.firma en el navegador local. "
-            "ConXml verifica la firma antes del envío. Evita interactuar con Chrome durante el lote.").grid(
-                row=0, column=0, sticky="ew", padx=16, pady=(14, 6))
-        barra = BarraAdaptable(self)
-        barra.grid(row=1, column=0, sticky="ew", padx=16, pady=6)
+        Encabezado(self, "Cola de trámites", "Selecciona los documentos y clientes. Cada trámite usa una sesión independiente.").grid(
+            row=0, column=0, sticky="ew", padx=16, pady=(12, 4))
+        superior = ctk.CTkFrame(self, fg_color="transparent")
+        superior.grid(row=1, column=0, sticky="ew", padx=16, pady=4)
+        self.modo = ModoSAT(superior, self._conteo)
+        self.modo.pack(fill="x")
+        barra = BarraAdaptable(superior)
+        barra.pack(fill="x", pady=(8, 0))
         self.opciones = {}
         for servicio, nombre in (("opinion", "Opinión 32-D"), ("constancia", "Constancia fiscal")):
             casilla = barra.agregar(ctk.CTkCheckBox(barra, text=nombre, command=self._conteo))
             casilla.select()
             self.opciones[servicio] = casilla
-        self.visible = barra.agregar(ctk.CTkCheckBox(barra, text="Automático visible"))
+        self.visible = barra.agregar(ctk.CTkCheckBox(barra, text="Mostrar navegador y diagnóstico"))
+        self.visible.select()
         self.vista = None
         self.todos = barra.agregar(BotonSecundario(barra, "Seleccionar todos", self._todos))
         self.limpiar = barra.agregar(BotonSecundario(barra, "Limpiar selección", self._limpiar))
@@ -58,11 +60,16 @@ class PantallaCola(ctk.CTkFrame):
             scroll = ttk.Scrollbar(panel, orient=eje, command=self.tabla.yview if vertical else self.tabla.xview)
             scroll.grid(row=fila, column=col, sticky=lado)
             self.tabla.configure(**{"yscrollcommand" if vertical else "xscrollcommand": scroll.set})
+        for etiqueta, color in (("ok", th.VERDE), ("activo", th.PRIMARIO), ("revisar", th.AMBAR)):
+            self.tabla.tag_configure(etiqueta, foreground=color)
         self.tabla.bind("<<TreeviewSelect>>", self._conteo)
         acciones = BarraAdaptable(self)
         acciones.grid(row=3, column=0, sticky="ew", padx=16, pady=6)
-        self.ejecutar = acciones.agregar(BotonPrimario(acciones, "Ejecutar con e.firma", self.iniciar))
-        self.desbloquear = acciones.agregar(BotonSecundario(acciones, "Desbloquear para el lote", self._desbloquear))
+        self.ejecutar = acciones.agregar(BotonPrimario(acciones, "Iniciar descargas", self.iniciar))
+        self.expediente = acciones.agregar(BotonSecundario(acciones, "Expediente fiscal", lambda: self.app.navegar("expediente")))
+        self.progreso = ctk.CTkProgressBar(self, height=5, progress_color=th.VERDE, fg_color=th.BORDE)
+        self.progreso.grid(row=5, column=0, sticky="ew", padx=16, pady=(0, 10))
+        self.progreso.set(0)
         self.detener = acciones.agregar(BotonSecundario(acciones, "Detener", self._detener))
         self.detener.configure(state="disabled")
         self.pie = ctk.CTkLabel(self, text="", justify="left", anchor="w", text_color=th.TEXTO_SECUNDARIO)
@@ -84,12 +91,9 @@ class PantallaCola(ctk.CTkFrame):
                 self.tabla.see(iid)
         self._conteo()
 
-    def al_ocultar(self):
+    def preparar(self, servicio, modo=AUTO):
         if not self.activa:
-            self.desbloqueadas.clear()
-
-    def preparar(self, servicio):
-        if not self.activa:
+            self.modo.elegir(modo, avisar=False)
             for clave, opcion in self.opciones.items():
                 opcion.select() if clave == servicio else opcion.deselect()
             self._conteo()
@@ -97,22 +101,28 @@ class PantallaCola(ctk.CTkFrame):
     def _fila(self, iid):
         c = self.clientes[iid]
         estado = "Guardada" if archivos_guardados(self.configuracion, c["clave"]) else "Sin archivos"
-        if c["clave"] in self.desbloqueadas:
-            estado = "Desbloqueada"
         if not c["rfc"]:
             estado = "Falta RFC"
         valores = [c["nombre"], c["rfc"], estado]
         for s in self.opciones:
             detalle = self.estados.get(cola.Solicitud(c["clave"], c["rfc"], s), "—")
+            if detalle.startswith("Omitido"):
+                detalle = "Omitido"
             valores.append(detalle if len(detalle) <= 20 else "Revisar")
-        self.tabla.item(iid, values=valores)
+        tag = ""
+        if "En proceso" in valores[3:]:
+            tag = "activo"
+        elif "Revisar" in valores[3:]:
+            tag = "revisar"
+        elif any(v in ("Archivado", "Ya archivado") for v in valores[3:]):
+            tag = "ok"
+        self.tabla.item(iid, values=valores, tags=(tag,) if tag else ())
 
     def _todos(self):
         self.tabla.selection_set(self.tabla.get_children())
 
     def _limpiar(self):
         self.tabla.selection_remove(self.tabla.selection())
-        self.desbloqueadas.clear()
         for iid in self.clientes:
             self._fila(iid)
 
@@ -128,8 +138,15 @@ class PantallaCola(ctk.CTkFrame):
         seleccion = self._seleccion()
         cantidad = len(seleccion) * len(self._tramites())
         self.ejecutar.configure(state="normal" if cantidad else "disabled")
-        self.desbloquear.configure(state="normal" if len(seleccion) == 1 else "disabled")
-        detalle = "Usa Ctrl o ⌘ y clic para seleccionar varios. Desbloquea solo si falta autorización local."
+        self.visible.configure(state="normal" if self.modo.automatica else "disabled")
+        if not self.modo.automatica:
+            self.visible.select()
+        self.ejecutar.configure(text=f"Iniciar descargas ({cantidad})")
+        detalle = "Usa Ctrl o ⌘ y clic para seleccionar varios."
+        if self.modo.automatica:
+            faltan = sum(not archivos_guardados(self.configuracion, c["clave"]) for c in seleccion)
+            if faltan:
+                detalle = f"Sin e.firma local en {faltan} cliente(s). Puedes usar el modo semiautomático."
         if len(seleccion) == 1:
             c = seleccion[0]
             mensajes = [self.estados.get(cola.Solicitud(c["clave"], c["rfc"], s), "") for s in self.opciones]
@@ -138,26 +155,9 @@ class PantallaCola(ctk.CTkFrame):
                 detalle = " · ".join(dict.fromkeys(errores))
         self.pie.configure(text=f"{len(seleccion)} clientes · {cantidad} trámites. {detalle}")
 
-    def _desbloquear(self):
-        c, = self._seleccion()
-        if not archivos_guardados(self.configuracion, c["clave"]):
-            messagebox.showinfo("e.firma", "Primero guarda los archivos en Descargas SAT.", parent=self)
-            return
-        password = simpledialog.askstring("Desbloqueo local", f"Contraseña de la e.firma de {c['rfc']}\n"
-            "Se usará solo en este equipo para el próximo lote.", show="●", parent=self)
-        if not password:
-            return
-        try:
-            self.desbloqueadas[c["clave"]] = cola.desbloquear(self.configuracion, c["clave"], c["rfc"], password)
-        except ErrorDescargaSAT as exc:
-            messagebox.showerror("e.firma", str(exc), parent=self)
-        finally:
-            password = None
-        self._fila(self.tabla.selection()[0])
-
     def _bloquear(self, activa):
         self.activa = activa
-        for control in (*self.opciones.values(), self.visible, self.todos, self.limpiar, self.desbloquear, self.ejecutar):
+        for control in (*self.opciones.values(), self.modo.selector, self.expediente, self.visible, self.todos, self.limpiar, self.ejecutar):
             control.configure(state="disabled" if activa else "normal")
         self.detener.configure(state="normal" if activa else "disabled")
         self.tabla.configure(selectmode="none" if activa else "extended")
@@ -171,6 +171,9 @@ class PantallaCola(ctk.CTkFrame):
         self.lote = cola.crear_lote(self._seleccion(), self._tramites())
         if not self.lote:
             return
+        self.automatica = self.modo.automatica
+        self.terminados = 0
+        self.progreso.set(0)
         self.pendientes = deque(self.lote)
         self.cancelar.clear()
         self._bloquear(True)
@@ -180,6 +183,7 @@ class PantallaCola(ctk.CTkFrame):
         if self.visible.get():
             from conxml.ui.navegador_sat import NavegadorSAT
             self.vista = NavegadorSAT(self, self._detener)
+            self.vista.nombre.configure(text="SAT · " + self.modo.selector.get())
         self.indices = {c["clave"]: i for i, c in self.clientes.items()}
         for solicitud in self.lote:
             self._estado(solicitud, "Pendiente")
@@ -187,6 +191,9 @@ class PantallaCola(ctk.CTkFrame):
 
     def _estado(self, solicitud, estado):
         self.estados[solicitud] = estado
+        if estado not in ("Pendiente", "En proceso"):
+            self.terminados += 1
+            self.progreso.set(self.terminados / len(self.lote))
         self._fila(self.indices[solicitud.cliente])
 
     def _detener(self):
@@ -198,7 +205,6 @@ class PantallaCola(ctk.CTkFrame):
             for pendiente in self.pendientes:
                 self._estado(pendiente, "Detenido")
             self.pendientes.clear()
-            self.desbloqueadas.clear()
             for iid in self.clientes:
                 self._fila(iid)
             self._bloquear(False)
@@ -218,17 +224,34 @@ class PantallaCola(ctk.CTkFrame):
                            f"{solicitud.rfc} · Puedes detener el lote en cualquier momento.")
         if self.vista:
             self.vista.informar("Opinión 32-D" if solicitud.servicio == "opinion" else "Constancia fiscal")
+        clave = None
+        if not self.automatica and self.vista:
+            self.vista.informar(f"Inicia sesión en el SAT para {solicitud.rfc}")
+        if self.automatica and archivos_guardados(self.configuracion, solicitud.cliente):
+            nombre = "Opinión 32-D" if solicitud.servicio == "opinion" else "Constancia fiscal"
+            clave = simpledialog.askstring("ConXml · " + nombre,
+                f"{nombre} · {solicitud.rfc}\nContraseña de e.firma solo para esta solicitud.\n"
+                "Cancelar detiene el lote.", show="●", parent=self.vista or self.winfo_toplevel())
+            if not clave or self.cancelar.is_set():
+                self.cancelar.set()
+                self._estado(solicitud, "Detenido")
+                self._siguiente()
+                return
+
         def trabajo():
-            return cola.consultar(self.configuracion, solicitud, self.cancelar,
-                                  self.desbloqueadas.get(solicitud.cliente), self.vista)
+            nonlocal clave
+            try:
+                if not self.automatica:
+                    return cola.consultar_asistido(self.configuracion, solicitud, self.cancelar, self.vista)
+                return cola.consultar(self.configuracion, solicitud, self.cancelar, clave, self.vista)
+            finally:
+                clave = None
 
         def recibir(resultado):
             estado = "Detenido" if self.cancelar.is_set() else cola.archivar(self.configuracion, solicitud, resultado)
             if self.vista:
                 self.vista.informar(estado)
             self._estado(solicitud, estado)
-            if not any(p.cliente == solicitud.cliente for p in self.pendientes) or resultado.fallo_acceso:
-                self.desbloqueadas.pop(solicitud.cliente, None)
             if resultado.fallo_acceso and not self.cancelar.is_set():
                 restantes = deque()
                 for pendiente in self.pendientes:

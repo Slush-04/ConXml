@@ -1469,7 +1469,8 @@ class PantallaAdministracion(ctk.CTkFrame):
 
     def _run_leer(self, carpetas: list[Path], cliente: str, limpiar_antes: bool):
         with Catalogo(self.app.db_path) as catalogo:
-            return importar_carpetas(catalogo, carpetas, cliente, limpiar_antes=limpiar_antes)
+            return importar_carpetas(catalogo, carpetas, cliente, limpiar_antes=limpiar_antes,
+                                     cliente_actual=lambda: self.app.cliente_actual, copiar_a=Config())
 
     def _presentar_leer(self, res) -> None:
         self._cargar_tabla()

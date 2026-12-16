@@ -22,7 +22,9 @@ def test_periodo_pago_y_campos(tmp_path):
     <pago20:TrasladoP BaseP="150" ImpuestoP="002" TipoFactorP="Tasa" TasaOCuotaP="0.16" ImporteP="24"/>
     </pago20:TrasladosP></pago20:ImpuestosP></pago20:Pago>"""))
     with Catalogo(db) as cat:
-        cat.crear_cliente("1", "Demo", "XAXX010101000")
+        cat.crear_cliente("1", "Demo", "ABC010101AA1")
+        for ruta in carpeta.glob("*.xml"):
+            ruta.write_text(ruta.read_text().replace("XAXX010101000", "ABC010101AA1"))
         importar_carpeta(cat, carpeta, "1")
     _, (p,), _ = generar(db, "1", "2026-02")
     assert p.entero(12) == 1150, p.notas
@@ -104,7 +106,9 @@ def test_conciliacion_pue_rep(tmp_path):
     </pago20:TrasladosP></pago20:ImpuestosP></pago20:Pago>""")
     (carpeta / "rep.xml").write_text(rep)
     with Catalogo(db) as cat:
-        cat.crear_cliente("1", "Demo", "XAXX010101000")
+        cat.crear_cliente("1", "Demo", "ABC010101AA1")
+        for ruta in carpeta.glob("*.xml"):
+            ruta.write_text(ruta.read_text().replace("XAXX010101000", "ABC010101AA1"))
         importar_carpeta(cat, carpeta, "1")
     _, (p,), _ = generar(db, "1", "2024-02")
     assert p.entero(12) == 1000

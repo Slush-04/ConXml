@@ -15,7 +15,9 @@ FIXTURES = Path(__file__).parent / 'fixtures'
 @pytest.fixture
 def catalogo(tmp_path):
     with Catalogo(tmp_path / 'catalogo.db') as cat:
+        cat.crear_cliente("A", "A", "EKU9003173C9")
         importar_carpeta(cat, FIXTURES, 'A')
+        cat.crear_cliente("B", "B", "COSC8001137TA")
         compartido = importar_carpeta(cat, FIXTURES / 'pago_rep_multiple.xml', 'B')
         basico = next(cat.consultar_pagos(cliente='A'))['comprobante_uuid']
         cat.guardar_seleccion_boveda('A', [basico])

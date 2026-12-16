@@ -56,7 +56,7 @@ class PantallaAjustes(ctk.CTkFrame):
         self.limpiar_al_leer = tk.BooleanVar(value=estado_local.cargar().get('limpiar_al_leer', False))
         self.chk_limpiar = ctk.CTkCheckBox(
             content_op,
-            text="Sustituir el catálogo al leer nuevas carpetas",
+            text="Sustituir la selección del cliente al leer nuevas carpetas",
             variable=self.limpiar_al_leer,
             command=lambda: estado_local.guardar({'limpiar_al_leer': self.limpiar_al_leer.get()}),
             fg_color=th.PRIMARIO,

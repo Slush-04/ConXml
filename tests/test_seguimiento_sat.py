@@ -24,6 +24,7 @@ def paquete_prueba():
 
 def _solicitud(db_path, id_sat="SOL1", rfc="EKU9003173C9", estado=1):
     with Catalogo(db_path) as catalogo:
+        catalogo.asegurar_cliente("C1", "C1", rfc)
         catalogo.guardar_solicitud_descarga(
             cliente="C1", rfc=rfc, direccion="Emitidos",
             fecha_inicial="2024-02-01", fecha_final="2024-02-29",

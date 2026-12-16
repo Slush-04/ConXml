@@ -3,6 +3,7 @@
 import shutil
 from pathlib import Path
 
+from conxml.catalog.db import Catalogo
 from conxml.sat.soap import ResultadoEstatus
 from conxml.semana import (
     ConfigSemana,
@@ -24,6 +25,9 @@ def _estructura(tmp_path):
         "C1": (["ingreso_iva.xml", "ingreso_sin_iva.xml", "pago_rep_basico.xml"], ["nomina_basica.xml"]),
         "C2": (["egreso_nota_credito.xml"], []),
     }
+    with Catalogo(tmp_path / "catalogo.db") as cat:
+        for clave in copias:
+            cat.crear_cliente(clave, clave, "EKU9003173C9")
     base = tmp_path / "raiz"
     for etiqueta, (emitidas, recibidas) in copias.items():
         for direccion, archivos in (("Emitidas", emitidas), ("Recibidas", recibidas)):

@@ -15,7 +15,7 @@ from conxml.catalog.db import Catalogo
 from conxml.config import Config
 from conxml.expediente import listar
 from conxml.sat import acceso_portal as acceso, cola_tramites as cola, portal_documentos as portal
-from conxml.sat.boveda_firma import carpeta_firma
+from conxml.sat.boveda_firma import carpeta_firma, carpeta_boveda_firma
 
 RFC = "ABC010101AA1"
 OTRO = "DEF020202BB2"
@@ -42,8 +42,7 @@ def fiel(config):
         .public_key(llave.public_key()).serial_number(int.from_bytes(b'00001000000123456789', 'big'))
         .not_valid_before(hoy - timedelta(days=1)).not_valid_after(hoy + timedelta(days=5))
         .sign(llave, hashes.SHA256()))
-    ruta = carpeta_firma(config, 'a')
-    ruta.mkdir(parents=True)
+    ruta = carpeta_boveda_firma(config, 'a', crear=True)
     (ruta / 'certificado.cer').write_bytes(certificado.public_bytes(serialization.Encoding.DER))
     (ruta / 'llave_privada.key').write_bytes(llave.private_bytes(
         serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
@@ -86,6 +85,7 @@ def test_autenticacion_sin_red(tmp_path, fiel, servicio, config):
     url = f'https://{host}{camino}'
     enviados = []
     local = cola.desbloquear(config, 'a', RFC, PASSWORD)
+    oculto = '<input type="hidden" name="jcaptcha" value="">' if servicio == 'constancia' else ''
     token = acceso.respuesta_local(fiel, RFC, DESAFIO)
     datos = documento(RFC, servicio)
     def simular(route):
@@ -100,7 +100,7 @@ def test_autenticacion_sin_red(tmp_path, fiel, servicio, config):
                 <button onclick="if(cer.files.length && key.files.length && clave.value=='{PASSWORD}') {{
                     certform.elements.token.value='{token}'; certform.submit() }}">Enviar</button>
                 <input id="tokenuuid" value="{DESAFIO}">
-                <form method="post" id="certform" action="?firmado">
+                <form method="post" id="certform" action="?firmado">{oculto}
                 <input type="hidden" name="guid" value="{DESAFIO}"><input type="hidden" name="token"></form>"""
         elif req.url == url + '?firmado' and req.method == 'POST':
             enviados.append(req.post_data)
@@ -122,6 +122,7 @@ def test_autenticacion_sin_red(tmp_path, fiel, servicio, config):
             ctx.close()
     assert resultado.pdf == datos
     envio, = enviados
+    assert ("jcaptcha=" in envio) == (servicio == "constancia")
     assert PASSWORD not in envio
     assert set(parse_qs(envio)) == {'token', 'guid'}
     verificar(parse_qs(envio)['token'][0], fiel)
@@ -130,13 +131,13 @@ def test_autenticacion_sin_red(tmp_path, fiel, servicio, config):
 def test_autorizacion_y_cancelacion(config, fiel, monkeypatch):
     solicitud = cola.Solicitud('a', RFC, 'opinion')
     llamadas = []
-    monkeypatch.setattr(cola.autorizacion_periodica, 'clave_local', lambda *args: PASSWORD)
     def solicitar(servicio, rfc, **kw):
         llamadas.append((servicio, rfc))
         return portal.ResultadoPortal('ok', documento(rfc, servicio))
     monkeypatch.setattr(portal, 'solicitar', solicitar)
     cancelar = Event()
-    resultado = cola.consultar(config, solicitud, cancelar)
+    assert not cola.consultar(config, solicitud, cancelar).pdf
+    resultado = cola.consultar(config, solicitud, cancelar, PASSWORD)
     assert cola.archivar(config, solicitud, resultado) == 'Archivado'
     assert cola.archivar(config, solicitud, resultado) == 'Ya archivado'
     assert not cola.consultar(config, cola.Solicitud('b', OTRO, 'opinion'), cancelar).pdf
@@ -155,9 +156,13 @@ def test_pantalla_cola(config, monkeypatch):
     try:
         app = ConXmlApp(raiz, cliente_actual='a')
         app.navegar("opinion")
+        from conxml.ui.modo_sat import AUTO, SEMI
+        assert app._pantalla_actual.modo.selector.get() == SEMI
         app._pantalla_actual._cola()
         pantalla = app._pantalla_actual
         assert pantalla._tramites() == ['opinion']
+        assert not pantalla.modo.automatica
+        pantalla.modo.elegir(AUTO)
         pantalla.opciones['constancia'].select()
         pantalla._todos()
         pantalla.visible.select()
@@ -171,10 +176,15 @@ def test_pantalla_cola(config, monkeypatch):
         def consultar(cfg, solicitud, *args):
             return portal.ResultadoPortal('ok', documento(solicitud.rfc, solicitud.servicio))
         monkeypatch.setattr(cola, 'consultar', consultar)
+        from conxml.ui import pantalla_cola
+        preguntas = []
+        monkeypatch.setattr(pantalla_cola, "archivos_guardados", lambda *args: True)
+        monkeypatch.setattr(pantalla_cola.simpledialog, "askstring", lambda *a, **k: preguntas.append(a[0]) or PASSWORD)
         pantalla.iniciar()
         while cola_ui:
             trabajo, recibir = cola_ui.pop(0)
             recibir(trabajo())
+        assert len(preguntas) == 4
         assert pantalla.vista.finalizado
         assert "4 de 4" in pantalla.vista.bitacora.get("1.0", "end")
         assert len(pantalla.estados) == 4
@@ -201,6 +211,20 @@ def test_pantalla_cola(config, monkeypatch):
         assert intentos.count(RFC) == 1
         assert intentos.count(OTRO) == 2
         assert sum(e.startswith("Omitido") for e in pantalla.estados.values()) == 1
+        preguntas.clear()
+        pantalla.modo.elegir(SEMI)
+        asistidas = []
+        def simular(servicio, rfc, **kwargs):
+            assert not kwargs.get("fiel")
+            asistidas.append((servicio, rfc))
+            return portal.ResultadoPortal("ok", documento(rfc, servicio))
+        monkeypatch.setattr(portal, "solicitar", simular)
+        pantalla.iniciar()
+        while cola_ui:
+            trabajo, recibir = cola_ui.pop(0)
+            recibir(trabajo())
+        assert not preguntas and len(set(asistidas)) == 4
+        assert pantalla.progreso.get() == 1
     finally:
         raiz.destroy()
 
@@ -221,13 +245,73 @@ def test_envio_filtra_secretos(fiel):
         assert not acceso._envio_valido(copia, desafio, fiel.certificado_der, RFC)
 
 
+@pytest.mark.parametrize("campo", ["jcaptcha", "g-recaptcha-response", "cf-turnstile-response"])
+def test_verificacion_requiere_acceso_asistido_antes_de_cargar_archivos(campo):
+    from types import SimpleNamespace
+
+    url = "https://login.siat.sat.gob.mx/nidp/idff/sso"
+    operaciones = []
+
+    def locator(selector):
+        operaciones.append(selector)
+        return SimpleNamespace(click=lambda **_: None, wait_for=lambda **_: None)
+
+    pagina = SimpleNamespace(
+        url=url,
+        wait_for_load_state=lambda *_, **__: None,
+        locator=locator,
+        evaluate=lambda _: {"destino": url, "n": "sesion-ficticia", "campos": [(campo, "")]},
+    )
+    with pytest.raises(acceso.AccesoFallido, match="ConXml detectó un campo de verificación.*Usa Acceso asistido"):
+        acceso.iniciar(pagina, "constancia", RFC, None, Event(), None, lambda *_: None)
+    assert operaciones == ["#buttonFiel", "form#certform"]
+
+
+@pytest.mark.parametrize(("anexo", "motivo"), [
+    ([], "campos del formulario agregados u omitidos"),
+    ([("guid", "distinto")], "valores del formulario modificados"),
+    ([("guid", "simulado"), ("campo_nuevo", "no-registrar")],
+     "campos del formulario agregados u omitidos"),
+    ([("guid", "simulado"), ("jcaptcha", "no-registrar")], "verificación del portal"),
+])
+def test_diagnostico_del_rechazo_no_revela_campos_ni_valores(anexo, motivo):
+    from types import SimpleNamespace
+    from urllib.parse import urlencode
+
+    url = "https://portal.example/acceso"
+    desafio = {"destino": url, "n": "simulado", "campos": [("guid", "simulado")]}
+    req = SimpleNamespace(
+        method="POST", url=url, is_navigation_request=lambda: True,
+        headers={"content-type": "application/x-www-form-urlencoded"},
+        post_data=urlencode([("token", "respuesta-ficticia"), *anexo]),
+    )
+    assert acceso._motivo_rechazo(req, desafio, None, None) == motivo
+
+
 def test_raiz_boveda_y_ambiguedad(config, fiel):
-    carpeta = cola.carpeta_boveda_firma(config, 'a', crear=True).parent
+    carpeta = carpeta_boveda_firma(config, 'a', crear=True).parent
     for archivo in carpeta_firma(config, 'a').iterdir():
-        archivo.rename(carpeta / archivo.name)
-    local = cola.desbloquear(config, 'a', RFC, PASSWORD)
-    assert PASSWORD not in repr(local)
+        if archivo.suffix in {".cer", ".key"}:
+            archivo.rename(carpeta / archivo.name)
     with pytest.raises(cola.ErrorDescargaSAT):
-        cola.desbloquear(config, 'a', OTRO, PASSWORD)
+        cola.desbloquear(config, 'a', RFC, PASSWORD)
     (carpeta / 'otra.key').write_bytes(b'otra')
     assert cola.archivos_guardados(config, 'a') is None
+
+
+@pytest.mark.parametrize("servicio", ["constancia", "opinion"])
+def test_fert_solo_vencimiento_exacto(fiel, servicio):
+    from types import SimpleNamespace
+    from urllib.parse import urlencode
+    host, ruta = acceso.ACCESOS[servicio]
+    url = f"https://{host}{ruta}"
+    desafio = dict(destino=url, n=DESAFIO, campos=[["guid", DESAFIO], ["fert", ""]])
+    req = SimpleNamespace(method="POST", url=url, is_navigation_request=lambda: True,
+                          headers={"content-type": "application/x-www-form-urlencoded"})
+    token = acceso.respuesta_local(fiel, RFC, DESAFIO)
+    fecha = fiel.certificado.not_valid_after_utc.strftime("%y%m%d%H%M%SZ")
+    for valor in (fecha, "", "991231235959Z", "inesperado"):
+        req.post_data = urlencode(dict(token=token, guid=DESAFIO, fert=valor))
+        assert acceso._envio_valido(req, desafio, fiel.certificado_der, RFC) == (valor == fecha)
+    req.post_data = urlencode(dict(token=token, guid=DESAFIO, fert=fecha)) + "&fert=" + fecha
+    assert not acceso._envio_valido(req, desafio, fiel.certificado_der, RFC)

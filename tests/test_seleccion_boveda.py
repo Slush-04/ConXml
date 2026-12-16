@@ -31,7 +31,12 @@ def carga(tmp_path):
     app = SimpleNamespace(db_path=tmp_path / "catalogo.db", cliente_actual="A")
     pantalla = SimpleNamespace(app=app)
 
+    with Catalogo(app.db_path) as cat:
+        for clave in ("A", "B"):
+            cat.crear_cliente(clave, clave, "EKU9003173C9")
+
     def cargar(nombres, cliente="A"):
+        app.cliente_actual = cliente
         return PantallaBoveda._run_carga(pantalla, [FIXTURES / n for n in nombres], False, cliente)
 
     return app, cargar
@@ -57,7 +62,7 @@ def test_seleccion_reemplaza_solo_vista_del_cliente_y_persiste(carga):
         assert len(list(cat.consultar_pagos(cliente="A"))) == 1
 
 
-def test_sin_carga_y_con_errores_no_aparecen_xml_anteriores(carga, tmp_path):
+def test_carga_fallida_conserva_la_ultima_seleccion_valida(carga, tmp_path):
     app, cargar = carga
     with Catalogo(app.db_path) as cat:
         importar_carpetas(cat, [FIXTURES / "pago_rep_basico.xml"], "A")
@@ -72,7 +77,7 @@ def test_sin_carga_y_con_errores_no_aparecen_xml_anteriores(carga, tmp_path):
     resultado = PantallaBoveda._run_carga(pantalla, [invalido], False, "A")
     assert resultado.uuids == []
     with Catalogo(app.db_path) as cat:
-        assert list(cat.consulta(cliente="A", seleccion_boveda=True)) == []
+        assert [r["uuid"] for r in cat.consulta(cliente="A", seleccion_boveda=True)] == [UUIDS["ingreso_iva.xml"]]
         assert cat.contar("comprobantes") == 2
 
 
@@ -153,10 +158,11 @@ def test_filtros_de_boveda_cargan_los_tres_visores_y_conservan_cliente(tmp_path,
         origen.mkdir()
         for nombre in NOMBRES:
             shutil.copy2(FIXTURES / nombre, origen / nombre)
-        copiar_xmls(origen, Config(), "A")
-        # Todos se clasifican como recibidos al no indicar RFC; se respetan sus fechas.
+        with Catalogo(app.db_path) as cat:
+            cat.crear_cliente("A", "A", "EKU9003173C9")
+        copiar_xmls(origen, Config(), "A", "EKU9003173C9")
         boveda._cliente_preparado = "A"
-        boveda._direccion.set("Recibidos")
+        boveda._direccion.set("Emitidos")
         boveda._actualizar_lista()
         esperar(root, lambda: not boveda._trabajos_carga and boveda._lote_lista is None)
         assert len(boveda._archivos_actuales) == 3

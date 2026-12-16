@@ -1,107 +1,244 @@
-"""Resguardo local de archivos e.firma por cliente; nunca almacena contraseñas."""
+"""Resguardo local por clave interna inmutable, independiente del nombre y RFC."""
 from __future__ import annotations
 
 import os
-import shutil
-import tempfile
+import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
+from threading import RLock
+from uuid import uuid4
 
 from conxml.boveda import clave_segura, ruta_cliente
-from conxml.config import Config
+from conxml.directorios import carpeta_cliente, identificador
+from conxml.pertenencia import PendienteRevision
+
+_LOCK = RLock()
+_MARCA = ".conxml-cliente"
+_NOMBRES = ("certificado.cer", "llave_privada.key")
 
 
-def carpeta_firma(config: Config, cliente: str) -> Path:
-    return config.base / "clientes" / clave_segura(cliente) / "efirma"
+def _segura(base, ruta):
+    if not ruta.is_relative_to(base) or ".." in ruta.parts or base.is_symlink():
+        raise PendienteRevision("ruta de e.firma fuera del directorio local")
+    actual = base
+    for parte in ruta.relative_to(base).parts:
+        actual /= parte
+        if actual.is_symlink() or getattr(actual, "is_junction", lambda: False)():
+            raise PendienteRevision("enlace en la ruta de e.firma")
+    if ruta.resolve() != ruta or (ruta.is_file() and ruta.stat().st_nlink != 1):
+        raise PendienteRevision("ruta de e.firma no segura")
+    return ruta
 
 
-def carpeta_boveda_firma(config: Config, cliente: str, *, crear=False) -> Path:
-    """La firma permanece bajo datos locales incluso si los XML se guardan en red."""
-    raiz = config.base / "boveda"
-    if not cliente or raiz.is_symlink():
-        raise ValueError("Selecciona un cliente con bóveda local.")
-    destino = raiz / ruta_cliente(config, cliente).name
-    carpeta = destino / "e.firma"
-    marca = destino / ".conxml-cliente"
-    if destino.is_symlink() or carpeta.is_symlink() or marca.is_symlink():
-        raise ValueError("La carpeta de e.firma no admite enlaces simbólicos.")
-    if crear:
-        destino.mkdir(parents=True, exist_ok=True)
-        if not marca.exists():
-            with marca.open("x", encoding="utf-8") as archivo:
-                archivo.write(cliente)
-    if marca.read_text(encoding="utf-8") != cliente:
-        raise ValueError("La bóveda no corresponde al cliente seleccionado.")
-    if crear:
-        carpeta.mkdir(mode=0o700, exist_ok=True)
-        if os.name == "posix":
-            carpeta.chmod(0o700)
+def _raiz(config, cliente, crear=False):
+    if not cliente or not cliente.strip():
+        raise PendienteRevision("falta la clave interna")
+    base = config.base
+    raiz = _segura(base, base / "e.firma" / identificador(cliente))
+    marca = _segura(base, raiz / _MARCA)
+    if crear and not raiz.exists():
+        raiz.mkdir(mode=0o700, parents=True)
+        with marca.open("x", encoding="utf-8") as salida:
+            salida.write(cliente)
+    if raiz.exists() and (not marca.is_file() or marca.read_text("utf-8") != cliente):
+        raise PendienteRevision("no se comprobó el dueño de la carpeta de e.firma")
+    return raiz
+
+
+def carpeta_boveda_firma(config, cliente, *, crear=False):
+    raiz = _raiz(config, cliente, crear)
+    carpeta = _segura(raiz, raiz / "entrada")
+    marca = _segura(raiz, carpeta / _MARCA)
+    if crear and not carpeta.exists():
+        carpeta.mkdir(mode=0o700)
+        with marca.open("x", encoding="utf-8") as salida:
+            salida.write(cliente)
+    if carpeta.exists() and (not marca.is_file() or marca.read_text("utf-8") != cliente):
+        raise PendienteRevision("entrada de e.firma sin dueño comprobado")
     return carpeta
 
 
-def _par_boveda(config, cliente):
-    try:
-        carpeta = carpeta_boveda_firma(config, cliente)
-        archivos = [p for p in carpeta.iterdir()
-                    if not p.name.startswith(".") and not p.is_symlink() and p.is_file()]
-    except (ValueError, OSError):
+def carpeta_firmas(config, cliente):
+    """Entrada accesible desde Clientes. El par administrado conserva su ID estable."""
+    return _segura(config.base, carpeta_cliente(config, cliente) / "Firmas")
+
+
+def carpeta_firma(config, cliente):
+    raiz = _raiz(config, cliente)
+    activo = _segura(raiz, raiz / "actual")
+    if not activo.exists():
+        entrada = carpeta_boveda_firma(config, cliente)
+        if config.db_path.is_file():
+            visible = carpeta_firmas(config, cliente)
+            if any(p.suffix.lower() in {".cer", ".crt", ".key"} for p in visible.iterdir()):
+                if entrada.is_dir() and any(p.suffix.lower() in {".cer", ".crt", ".key"} for p in entrada.iterdir()):
+                    raise PendienteRevision("hay dos carpetas de entrada con firmas")
+                return visible
+        return entrada
+    version = activo.read_text("ascii")
+    if not re.fullmatch("[0-9a-f]{32}", version):
+        raise PendienteRevision("versión de e.firma inválida")
+    carpeta = _segura(raiz, raiz / version)
+    if _segura(raiz, carpeta / _MARCA).read_text("utf-8") != cliente:
+        raise PendienteRevision("versión de otro cliente")
+    return carpeta
+
+
+def _par(carpeta):
+    if not carpeta.is_dir():
         return None, None
-    certificados = [p for p in archivos if p.suffix.lower() == ".cer"]
-    llaves = [p for p in archivos if p.suffix.lower() == ".key"]
-    return (certificados[0] if len(certificados) == 1 else None,
-            llaves[0] if len(llaves) == 1 else None)
+    archivos = [_segura(carpeta, p) for p in carpeta.iterdir()
+                if p.suffix.lower() in {".cer", ".crt", ".key"}]
+    cer = [p for p in archivos if p.suffix.lower() != ".key"]
+    key = [p for p in archivos if p.suffix.lower() == ".key"]
+    if len(cer) != 1 or len(key) > 1 or not all(p.is_file() for p in archivos):
+        return None, None
+    return cer[0], key[0] if key else None
 
 
 def certificado_guardado(config, cliente):
-    cer = carpeta_firma(config, cliente) / "certificado.cer"
-    if cer.is_file():
-        return cer
-    return _par_boveda(config, cliente)[0] or cer
-
-
-def archivos_guardados(config: Config, cliente: str) -> tuple[Path, Path] | None:
-    carpeta = carpeta_firma(config, cliente)
-    cer, key = carpeta / "certificado.cer", carpeta / "llave_privada.key"
-    if cer.is_file() and key.is_file():
-        return cer, key
-    cer, key = _par_boveda(config, cliente)
-    return (cer, key) if cer and key else None
-
-
-def guardar_archivos(config: Config, cliente: str, cer: str | Path, key: str | Path) -> tuple[Path, Path]:
-    origen_cer, origen_key = Path(cer), Path(key)
-    if origen_cer.suffix.lower() not in {".cer", ".crt"} or origen_key.suffix.lower() != ".key":
-        raise ValueError("Selecciona un certificado .cer y una llave privada .key válidos.")
-    if not origen_cer.is_file() or not origen_key.is_file():
-        raise ValueError("No se encuentran los archivos de e.firma seleccionados.")
-
-    carpeta = carpeta_firma(config, cliente)
-    carpeta.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if os.name == "posix":
-        carpeta.chmod(0o700)
-    destinos = (carpeta / "certificado.cer", carpeta / "llave_privada.key")
-    temporales: list[Path] = []
     try:
-        for origen in (origen_cer, origen_key):
-            descriptor, nombre = tempfile.mkstemp(prefix=".firma-", dir=carpeta)
-            temporal = Path(nombre)
-            temporales.append(temporal)
-            try:
-                with os.fdopen(descriptor, "wb") as salida, origen.open("rb") as entrada:
-                    shutil.copyfileobj(entrada, salida)
-                if os.name == "posix":
-                    temporal.chmod(0o600)
-            except Exception:
-                temporal.unlink(missing_ok=True)
-                raise
-        for temporal, destino in zip(temporales, destinos):
-            temporal.replace(destino)
-        return destinos
-    finally:
-        for temporal in temporales:
-            temporal.unlink(missing_ok=True)
+        with _LOCK:
+            return _par(carpeta_firma(config, cliente))[0]
+    except (ValueError, OSError):
+        return None
 
 
-def quitar_archivos(config: Config, cliente: str) -> None:
-    carpeta = carpeta_firma(config, cliente)
-    for nombre in ("certificado.cer", "llave_privada.key"):
-        (carpeta / nombre).unlink(missing_ok=True)
+def archivos_guardados(config, cliente):
+    try:
+        with _LOCK:
+            cer, key = _par(carpeta_firma(config, cliente))
+            return (cer, key) if cer and key else None
+    except (ValueError, OSError):
+        return None
+
+
+def validar_origenes(config, cliente, cer, key):
+    origenes = Path(cer).absolute(), Path(key).absolute()
+    if origenes[0].suffix.lower() not in {".cer", ".crt"} or origenes[1].suffix.lower() != ".key":
+        raise ValueError("Selecciona un certificado .cer y una llave privada .key.")
+    _raiz(config, cliente)
+    for ruta in origenes:
+        _segura(Path(ruta.anchor), ruta)
+        if not ruta.is_file():
+            raise ValueError("No se encuentra el archivo de e.firma.")
+        if ruta.is_relative_to(config.base / "e.firma"):
+            if ruta.parent != carpeta_firma(config, cliente) and ruta.parent != carpeta_boveda_firma(config, cliente):
+                raise PendienteRevision("origen de otro cliente")
+        elif any(ruta.is_relative_to(config.base / d) for d in ("clientes", "boveda")):
+            if ruta.parent != carpeta_firmas(config, cliente):
+                raise PendienteRevision("origen de otro cliente o carpeta antigua")
+    return origenes
+
+
+def _publicar(config, cliente, origenes):
+    raiz = _raiz(config, cliente, True)
+    anterior = carpeta_firma(config, cliente)
+    _par(anterior)
+    version = raiz / uuid4().hex
+    version.mkdir(mode=0o700)
+    destinos = tuple(version / nombre for nombre in _NOMBRES)
+    temporal = version / "puntero"
+    try:
+        (version / _MARCA).write_text(cliente, encoding="utf-8")
+        for origen, destino in zip(origenes, destinos):
+            with os.fdopen(os.open(destino, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as salida:
+                salida.write(origen.read_bytes())
+                salida.flush()
+                os.fsync(salida.fileno())
+        temporal.write_text(version.name, encoding="ascii")
+        if carpeta_firma(config, cliente) != anterior:
+            raise PendienteRevision("cambió la versión de e.firma")
+        os.replace(temporal, raiz / "actual")
+    except BaseException:
+        for ruta in (*destinos, temporal, version / _MARCA):
+            ruta.unlink(missing_ok=True)
+        version.rmdir()
+        raise
+    if anterior.name not in {"entrada", "Firmas"}:
+        _retirar(anterior, cliente)
+    return destinos
+
+
+def _retirar(carpeta, cliente):
+    if _segura(carpeta, carpeta / _MARCA).read_text("utf-8") != cliente:
+        raise PendienteRevision("no se pudo comprobar el dueño para retirar el par")
+    for nombre in (*_NOMBRES, _MARCA):
+        _segura(carpeta, carpeta / nombre).unlink(missing_ok=True)
+    if not any(carpeta.iterdir()):
+        carpeta.rmdir()
+
+
+def guardar_archivos(config, cliente, cer, key):
+    with _LOCK:
+        return _publicar(config, cliente, validar_origenes(config, cliente, cer, key))
+
+
+def quitar_archivos(config, cliente):
+    with _LOCK:
+        carpeta = carpeta_firma(config, cliente)
+        if carpeta.name in {"entrada", "Firmas"}:
+            return
+        _par(carpeta)
+        (carpeta.parent / "actual").unlink()
+        _retirar(carpeta, cliente)
+
+
+def _antiguas(config, cliente):
+    base = config.base
+    local = base / "clientes" / clave_segura(cliente) / "efirma"
+    boveda = base / "boveda" / ruta_cliente(config, cliente).name
+    return (_segura(base, local), _segura(base, boveda / "e.firma"), _segura(base, boveda))
+
+
+def revision_firma(config, cliente):
+    """Sólo inspecciona rutas. Nunca importa ni modifica archivos antiguos."""
+    try:
+        carpeta = carpeta_firma(config, cliente)
+        if carpeta.is_dir() and any(p.suffix.lower() in {".cer", ".crt", ".key"} for p in carpeta.iterdir()):
+            if not all(_par(carpeta)):
+                raise PendienteRevision("par de e.firma incompleto o ambiguo")
+            return None
+        local, anterior, raiz = _antiguas(config, cliente)
+        if local.exists() or anterior.exists() or (raiz.is_dir() and any(
+                p.suffix.lower() in {".cer", ".crt", ".key"} for p in raiz.iterdir())):
+            raise PendienteRevision("e.firma antigua sin migrar, se conservan los originales")
+    except (ValueError, OSError) as exc:
+        return str(exc)
+    return None
+
+
+def migrar_firma(config, cliente):
+    """Copia explícita, nunca automática. Devuelve el estado para revisión."""
+    with _LOCK:
+        try:
+            if not config.db_path.is_file():
+                raise PendienteRevision("falta catálogo")
+            with closing(sqlite3.connect(config.db_path)) as db:
+                claves = [c for c, in db.execute("SELECT clave FROM clientes")
+                          if clave_segura(c).casefold() == clave_segura(cliente).casefold()]
+            if claves != [cliente]:
+                raise PendienteRevision("clave antigua no única")
+            base = config.base
+            local, anterior, raiz = _antiguas(config, cliente)
+            pares = []
+            for carpeta in (local, anterior, raiz):
+                if not carpeta.is_dir():
+                    continue
+                if carpeta == raiz and not any(
+                    p.suffix.lower() in {".cer", ".crt", ".key"} for p in raiz.iterdir()
+                ):
+                    continue
+                marca = _segura(base, (raiz if carpeta == raiz else carpeta.parent) / _MARCA)
+                if not marca.is_file() or marca.read_text("utf-8") != cliente:
+                    raise PendienteRevision("dueño antiguo sin comprobar")
+                pares.append(_par(carpeta))
+            if len(pares) != 1 or not all(pares[0]):
+                raise PendienteRevision("par antiguo ausente o ambiguo")
+            if carpeta_firma(config, cliente).exists():
+                raise PendienteRevision("ya existe destino")
+            _publicar(config, cliente, pares[0])
+            return "Migrada, originales conservados"
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            return f"e.firma de {cliente} pendiente de revisión. {exc}"

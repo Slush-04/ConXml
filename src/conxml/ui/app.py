@@ -185,11 +185,6 @@ class ConXmlApp(ctk.CTkFrame):
         self._resize_after: str | None = None
         self._sidebar_visible = True
         self.cliente_actual: str | None = cliente_actual
-        if not self.cliente_actual and sesion.get('cliente'):
-            with Catalogo(self.db_path) as cat:
-                if cat.obtener_cliente(sesion['cliente']):
-                    self.cliente_actual = sesion['cliente']
-
         master.title("ConXml — Gestor CFDI")
         try:
             master.geometry(resp.geometria_inicial(master))
@@ -945,6 +940,18 @@ class ConXmlApp(ctk.CTkFrame):
         raiz._conxml_app = ConXmlApp(raiz)
 
 
+def _seleccionar_al_iniciar(raiz, abrir_programa):
+    raiz.title("ConXml — Seleccionar cliente")
+    resp.ajustar_dialogo(raiz, raiz, 920, 520, (640, 460))
+    raiz.protocol("WM_DELETE_WINDOW", raiz.destroy)
+    selector = PantallaClientes(
+        raiz, app=None, on_selected=abrir_programa, db_path=Config().db_path
+    )
+    selector.pack(fill="both", expand=True)
+    selector.al_mostrar()
+    raiz._selector_inicial = selector
+
+
 def main() -> None:
     registrar_inicio("GUI")
     logger = logging.getLogger("conxml")
@@ -1034,24 +1041,7 @@ def main() -> None:
             raiz._conxml_app = ConXmlApp(raiz, cliente_actual=clave)
 
         def continuar_inicio() -> None:
-            logger.info("Consultando cliente de inicio")
-            cliente = estado_local.cargar().get('sesion', {}).get('cliente')
-            with Catalogo(Config().db_path) as catalogo:
-                existe = bool(cliente and catalogo.obtener_cliente(cliente))
-            if existe:
-                logger.info("Cliente guardado encontrado; abriendo interfaz principal")
-                abrir_programa(cliente)
-            else:
-                logger.info("Sin cliente de inicio; mostrando selector en ventana principal")
-                raiz.title("ConXml — Seleccionar cliente")
-                resp.ajustar_dialogo(raiz, raiz, 920, 520, (640, 460))
-                raiz.protocol("WM_DELETE_WINDOW", raiz.destroy)
-                selector = PantallaClientes(
-                    raiz, app=None, on_selected=abrir_programa, db_path=Config().db_path
-                )
-                selector.pack(fill="both", expand=True)
-                selector.al_mostrar()
-                raiz._selector_inicial = selector
+            _seleccionar_al_iniciar(raiz, abrir_programa)
 
         from conxml.ui.licencias import LicenseView
         raiz._license_view = LicenseView(raiz, lambda: primera_apertura(raiz, continuar_inicio))

@@ -6,6 +6,7 @@ Solo soporta la versión 4.0 del esquema cfdi; cualquier otro documento
 
 from __future__ import annotations
 
+from io import BytesIO
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -81,11 +82,11 @@ def _parse_retenciones(el_impuestos: etree._Element | None) -> list[Retencion]:
     ]
 
 
-def parse_comprobante(ruta: str | Path) -> Comprobante:
+def parse_comprobante(ruta: str | Path, *, contenido: bytes | None = None) -> Comprobante:
     """Parsea un archivo XML de CFDI 4.0 y devuelve su modelo tipado."""
     path = Path(ruta)
     try:
-        tree = etree.parse(str(path), parser=_PARSER)
+        tree = etree.parse(str(path) if contenido is None else BytesIO(contenido), parser=_PARSER)
     except etree.XMLSyntaxError as exc:
         raise CFDIParseError(path, f"no es un XML válido: {exc}") from exc
 
@@ -96,6 +97,8 @@ def parse_comprobante(ruta: str | Path) -> Comprobante:
             path, f"solo se soporta CFDI 4.0 (se recibió '{version}')"
         )
 
+    if any(len(root.findall(f"cfdi:{parte}", NSMAP)) > 1 for parte in ("Emisor", "Receptor")):
+        raise CFDIParseError(path, "pendiente de revisión: partes ambiguas")
     emisor = root.find("cfdi:Emisor", NSMAP)
     receptor = root.find("cfdi:Receptor", NSMAP)
     tfd = root.find("cfdi:Complemento/tfd:TimbreFiscalDigital", NSMAP)

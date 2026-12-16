@@ -61,7 +61,8 @@ def procesar_solicitud(
             resultado.copiados += 1 if guardado.zip_guardado else guardado.copiados
             resultado.errores += guardado.errores
             if guardado.archivos:
-                importados = importar_carpetas(catalogo, guardado.archivos, datos["cliente"])
+                importados = importar_carpetas(catalogo, guardado.archivos, datos["cliente"],
+                                               rfc_esperado=datos["rfc"])
                 resultado.insertados += importados.insertados
                 resultado.errores += importados.errores
             if resultado.errores:

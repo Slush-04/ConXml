@@ -17,7 +17,7 @@ from conxml.ui.pantalla_descargas import PantallaDescargas
 def paquete_xml():
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as archivo:
-        archivo.writestr("factura.xml", (Path(__file__).parent / "fixtures/ingreso_iva.xml").read_bytes())
+        archivo.writestr("factura.xml", (Path(__file__).parent / "fixtures/ingreso_sin_iva.xml").read_bytes())
     return stream.getvalue()
 
 
@@ -34,13 +34,13 @@ def test_preferencias_destino_conservan_sesion_y_boveda_en_modo_zip(tmp_path, mo
 def test_zip_conserva_bytes_y_extrae(tmp_path, monkeypatch):
     monkeypatch.setenv("CONXML_DATA_DIR", str(tmp_path))
     contenido = paquete_xml()
-    resultado = guardar_paquete(contenido, Config(), "C1", "RFC", "SOL1", "P1", modo="zip")
+    resultado = guardar_paquete(contenido, Config(), "C1", "EKU9003173C9", "SOL1", "P1", modo="zip")
     assert resultado.zip_guardado.read_bytes() == contenido
     assert len(resultado.archivos) == 1
     assert resultado.archivos == seleccionar_xmls(Config(), "C1")
 
 
-@pytest.mark.parametrize("rfc,direccion", [("EKU9003173C9", "Emitidos"), ("COSC8001137NA", "Recibidos")])
+@pytest.mark.parametrize("rfc,direccion", [("EKU9003173C9", "Emitidos"), ("COSC8001137TA", "Recibidos")])
 def test_xml_organizado_en_raiz_elegida_visible_en_boveda(tmp_path, monkeypatch, rfc, direccion):
     monkeypatch.setenv("CONXML_DATA_DIR", str(tmp_path / "datos"))
     raiz = tmp_path / "destino"
@@ -58,6 +58,7 @@ def test_recuperacion_sat_importa_en_ambos_modos(tmp_path, monkeypatch, modo):
     monkeypatch.setenv("CONXML_DATA_DIR", str(tmp_path))
     estado_local.guardar({"descargas_sat": {"modo": modo}})
     with Catalogo(Config().db_path) as cat:
+        cat.crear_cliente("C1", "C1", "EKU9003173C9")
         cat.guardar_solicitud_descarga(cliente="C1", rfc="EKU9003173C9", direccion="Emitidos", fecha_inicial="2024-02-01", fecha_final="2024-02-29", tipo_comprobante="", id_sat="SOL1", cod_estatus="5000", estado=1, mensaje="Aceptada")
     descargas = []
     class SAT:

@@ -15,6 +15,8 @@ from uuid import uuid4
 
 from conxml.cfdi.models import Comprobante
 from conxml.cfdi.pagos import Pago
+from conxml.directorios import preparar_cliente
+from conxml.pertenencia import validar_comprobante, validar_rfc
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS comprobantes (
@@ -403,36 +405,36 @@ class Catalogo:
         """Crea un cliente y devuelve su clave estable."""
         clave = clave.strip()
         nombre = nombre.strip()
-        rfc = rfc.strip().upper()
+        rfc = validar_rfc(rfc)
         if not clave or not nombre:
             raise ValueError("La clave y el nombre del cliente son obligatorios")
         ahora = datetime.now().isoformat(timespec="seconds")
         try:
-            self.conn.execute(
-                "INSERT INTO clientes (clave, nombre, rfc, creado_en, actualizado_en) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (clave, nombre, rfc, ahora, ahora),
-            )
-            self.commit()
+            with self._transaccion():
+                self.conn.execute(
+                    "INSERT INTO clientes (clave, nombre, rfc, creado_en, actualizado_en) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (clave, nombre, rfc, ahora, ahora),
+                )
+                preparar_cliente(self.ruta.parent, clave, nombre, rfc)
         except sqlite3.IntegrityError as exc:
-            if not self._profundidad_transaccion:
-                self.conn.rollback()
             raise ValueError(f"Ya existe el cliente '{clave}'") from exc
         return clave
 
     def actualizar_cliente(self, clave: str, nombre: str, rfc: str = "") -> None:
         nombre = nombre.strip()
-        rfc = rfc.strip().upper()
+        rfc = validar_rfc(rfc)
         if not nombre:
             raise ValueError("El nombre del cliente es obligatorio")
         ahora = datetime.now().isoformat(timespec="seconds")
-        cur = self.conn.execute(
-            "UPDATE clientes SET nombre = ?, rfc = ?, actualizado_en = ? WHERE clave = ?",
-            (nombre, rfc, ahora, clave),
-        )
-        if cur.rowcount == 0:
-            raise ValueError(f"No existe el cliente '{clave}'")
-        self.commit()
+        with self._transaccion():
+            cur = self.conn.execute(
+                "UPDATE clientes SET nombre = ?, rfc = ?, actualizado_en = ? WHERE clave = ?",
+                (nombre, rfc, ahora, clave),
+            )
+            if cur.rowcount == 0:
+                raise ValueError(f"No existe el cliente '{clave}'")
+            preparar_cliente(self.ruta.parent, clave, nombre, rfc)
 
     def clientes_detalle(self) -> list[sqlite3.Row]:
         self.conn.row_factory = sqlite3.Row
@@ -545,7 +547,8 @@ class Catalogo:
         self.conn.close()
 
     def insert_comprobante(
-        self, cliente: str, comprobante: Comprobante, pagos: list[Pago] | None = None
+        self, cliente: str, comprobante: Comprobante, pagos: list[Pago] | None = None,
+        *, rfc_esperado: str | None = None,
     ) -> str:
         """Guarda un comprobante (y sus pagos). Dedupe por UUID.
 
@@ -554,7 +557,7 @@ class Catalogo:
         """
         cliente = cliente.strip()
         with self._transaccion():
-            self.asegurar_cliente(cliente)
+            validar_comprobante(self.conn, cliente, comprobante, rfc_esperado)
             cur = self.conn.execute(
                 _INSERT_COMPROBANTE,
                 (

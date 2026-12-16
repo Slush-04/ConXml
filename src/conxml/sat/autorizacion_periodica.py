@@ -5,7 +5,7 @@ import hashlib
 import sys
 
 from conxml.config import Config
-from conxml.sat.boveda_firma import archivos_guardados, guardar_archivos
+from conxml.sat.boveda_firma import archivos_guardados, guardar_archivos, validar_origenes
 from conxml.sat.descarga_masiva import CredencialEFirma, ErrorDescargaSAT
 
 
@@ -29,6 +29,7 @@ def servicio(config: Config) -> str:
 
 
 def autorizar(config: Config, cliente: str, rfc: str, cer: str, key: str, password: str) -> None:
+    validar_origenes(config, cliente, cer, key)
     fiel = CredencialEFirma.cargar(cer, key, password)
     if fiel.rfc != rfc:
         raise ErrorDescargaSAT('La e.firma no corresponde al cliente seleccionado.')

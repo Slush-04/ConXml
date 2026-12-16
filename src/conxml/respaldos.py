@@ -38,7 +38,7 @@ def _hash(ruta: Path) -> str:
 
 
 def _permitido(rel: Path) -> bool:
-    return not any(p.casefold() == 'e.firma' or p in EXCLUIDOS or (p.startswith('.') and p != '.conxml-cliente') for p in rel.parts) and rel.suffix.lower() not in {'.cer', '.key', '.pem', '.pfx', '.p12'} and not rel.name.endswith(('-wal', '-shm', '-journal'))
+    return not any(p.casefold() in {'e.firma', 'firmas'} or p in EXCLUIDOS or (p.startswith('.') and p != '.conxml-cliente') for p in rel.parts) and rel.suffix.lower() not in {'.cer', '.key', '.pem', '.pfx', '.p12'} and not rel.name.endswith(('-wal', '-shm', '-journal'))
 
 
 def crear_respaldo(base: Path, destino: Path | None = None) -> ResultadoRespaldo:

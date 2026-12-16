@@ -190,6 +190,14 @@ def _tramitar(contexto, servicio, rfc, espera=300, *, fiel=None, cancelar=None, 
     if fiel is not None and not cancelar.is_set():
         try:
             acceso_portal.iniciar(inicio, servicio, rfc, fiel, cancelar, es_sat, paso)
+        except acceso_portal.VerificacionManual as exc:
+            if servicio != "constancia" or vista is None or error_acceso:
+                return error_acceso or ResultadoPortal(str(exc), fallo_acceso=True)
+            fiel = None
+            completado = True
+            espera = 300
+            informar("Completa el acceso en Chrome. ConXml esperará hasta 5 minutos para obtener la Constancia.")
+            inicio.bring_to_front()
         except acceso_portal.AccesoFallido as exc:
             return error_acceso or ResultadoPortal(str(exc), fallo_acceso=True)
         except Error:

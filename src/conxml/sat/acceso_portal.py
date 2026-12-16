@@ -23,6 +23,21 @@ class AccesoFallido(Exception):
     pass
 
 
+class VerificacionManual(AccesoFallido):
+    """Intervención requerida antes de cargar archivos o contraseñas."""
+
+
+_MOTIVO_VERIFICACION = "verificación del portal"
+_ACCESO_ASISTIDO = "ConXml detectó un campo de verificación y detuvo el envío automático. Usa Acceso asistido."
+
+
+def _incluye_verificacion(campos, vacio_csf=False):
+    """Los controles de verificación nunca se procesan en el modo automático."""
+    return any("captcha" in nombre.casefold() or "turnstile" in nombre.casefold()
+               for nombre, valor in campos
+               if not (vacio_csf and nombre == "jcaptcha" and valor == ""))
+
+
 def origen_valido(url, servicio):
     partes = urlsplit(url)
     return (partes.scheme == "https" and (partes.netloc, partes.path) == ACCESOS[servicio])
@@ -72,12 +87,34 @@ def _motivo_rechazo(req, desafio, certificado, rfc):
     try:
         campos = parse_qsl(req.post_data or "", keep_blank_values=True, max_num_fields=64,
                            strict_parsing=True, errors="strict")
-        token, = [v for k, v in campos if k == "token"]
     except (ValueError, TypeError):
         return "estructura del formulario"
+    vacio = (desafio.get("vacio_csf") is True and origen_valido(req.url, "constancia")
+             and list(map(tuple, desafio["campos"])).count(("jcaptcha", "")) == 1)
+    if _incluye_verificacion(campos, vacio) or _incluye_verificacion(desafio["campos"], vacio):
+        return _MOTIVO_VERIFICACION
+    try:
+        token, = [v for k, v in campos if k == "token"]
+    except ValueError:
+        return "estructura del formulario"
     esperados = [(k, re.sub(r"\r\n?|\n", "\r\n", v)) for k, v in desafio["campos"]]
-    if sorted((k, v) for k, v in campos if k != "token") != sorted(esperados):
-        return "campos del formulario modificados"
+    actuales = [(k, v) for k, v in campos if k != "token"]
+    # El formulario de CSF y 32-D copia la vigencia del certificado (ASN.1 UTCTime)
+    # en fert al leer el .cer. Derivarla localmente sin confiar en el DOM.
+    if (any(origen_valido(req.url, servicio) for servicio in ("constancia", "opinion"))
+            and ("fert", "") in esperados
+            and sum(k == "fert" for k, _ in esperados) == 1):
+        try:
+            fin = x509.load_der_x509_certificate(certificado).not_valid_after_utc
+        except (ValueError, TypeError):
+            return "certificado inválido"
+        esperados[esperados.index(("fert", ""))] = ("fert", fin.strftime("%y%m%d%H%M%SZ"))
+        if [v for k, v in actuales if k == "fert"] != [fin.strftime("%y%m%d%H%M%SZ")]:
+            return "vigencia del certificado (fert)"
+    if sorted(actuales) != sorted(esperados):
+        if sorted(k for k, _ in actuales) != sorted(k for k, _ in esperados):
+            return "campos del formulario agregados u omitidos"
+        return "valores del formulario modificados"
     def decodificar(valor):
         return b64decode(valor.replace(b"\r", b"").replace(b"\n", b""), validate=True)
     try:
@@ -94,6 +131,13 @@ def _motivo_rechazo(req, desafio, certificado, rfc):
     except (ValueError, TypeError):
         return "codificación de la respuesta"
     return ""
+
+
+_CONTROL_ACTIVO = (
+    'input[id*="captcha" i]:not([type=hidden]):visible, input[name*="captcha" i]:not([type=hidden]):visible, '
+    'iframe[src*="captcha" i], iframe[src*="turnstile" i], .g-recaptcha, .h-captcha, .cf-turnstile, '
+    'img[src*="captcha" i]:visible, [data-sitekey]'
+)
 
 
 def iniciar(pagina, servicio, rfc, fiel, cancelar, es_sat, paso):
@@ -113,13 +157,24 @@ def iniciar(pagina, servicio, rfc, fiel, cancelar, es_sat, paso):
     desafio = pagina.evaluate("""() => {
         const f = document.querySelector('form#certform');
         const n = document.querySelector('#tokenuuid')?.value;
-        if (!f || f.method !== 'post' || f.elements.guid?.value !== n ||
-            document.querySelector('input#userCaptcha, input[name=jcaptcha]:not([type=hidden])')) return null;
+        if (!f || f.method !== 'post' || f.elements.guid?.value !== n) return null;
+        if (document.querySelector('input#userCaptcha, input[name=jcaptcha]:not([type=hidden])'))
+            return {manual:true};
         if (f.elements.token?.type !== "hidden" || f.querySelector('input[type=password],input[type=file]')) return null;
-        return {n, destino: f.action, campos: [...new FormData(f)].filter(([k]) => k !== 'token')};
+        const control = f.elements.namedItem("jcaptcha");
+        const vacio = control instanceof HTMLInputElement && control.type === "hidden" &&
+            control.value === "" && !control.required && !control.disabled;
+        return {n, destino: f.action, oculto: vacio, campos: [...new FormData(f)].filter(([k]) => k !== 'token')};
     }""")
+    if desafio and desafio.get("manual"):
+        raise VerificacionManual(_ACCESO_ASISTIDO)
     if not desafio or not origen_valido(desafio["destino"], servicio):
-        raise AccesoFallido("El SAT requiere revisión manual del acceso.")
+        raise AccesoFallido("El SAT requiere revisión manual del acceso. Usa Acceso asistido.")
+    # Conservar el campo original sin escribir, eliminar ni resolver verificaciones.
+    desafio["vacio_csf"] = servicio == "constancia" and desafio.get("oculto") is True
+    if (desafio["vacio_csf"] and pagina.locator(_CONTROL_ACTIVO).count()
+            or _incluye_verificacion(desafio["campos"], desafio["vacio_csf"])):
+        raise VerificacionManual(_ACCESO_ASISTIDO)
     if cancelar.is_set():
         return
     from conxml.sat.recursos_32d import recurso
@@ -188,6 +243,8 @@ def iniciar(pagina, servicio, rfc, fiel, cancelar, es_sat, paso):
     # El filtro sigue denegando todo salvo el POST verificado.
     if not contexto.conxml_sin_red:
         contexto.set_offline(False)
+    if servicio == "constancia" and pagina.locator(_CONTROL_ACTIVO).count():
+        raise AccesoFallido(_ACCESO_ASISTIDO)
     listo = True
     boton = pagina.locator("button:visible,a:visible").filter(has_text=re.compile(r"^\s*Enviar\s*$", re.I))
     boton.or_(pagina.locator('input[value="Enviar"]:visible')).click(timeout=6000, no_wait_after=True)
@@ -196,4 +253,7 @@ def iniciar(pagina, servicio, rfc, fiel, cancelar, es_sat, paso):
             break
         pagina.wait_for_timeout(100)
     if not enviado and not cancelar.is_set():
-        raise AccesoFallido(f"Envío bloqueado. Revisión de {rechazado or 'tiempo de respuesta del formulario'}.")
+        if rechazado == _MOTIVO_VERIFICACION:
+            raise AccesoFallido(_ACCESO_ASISTIDO)
+        motivo = rechazado or "tiempo de respuesta del formulario"
+        raise AccesoFallido(f"Envío bloqueado. Revisión de {motivo}. Usa Acceso asistido.")

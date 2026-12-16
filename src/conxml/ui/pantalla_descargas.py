@@ -14,7 +14,7 @@ from PIL import ImageTk
 from conxml.catalog.db import Catalogo
 from conxml.boveda import clave_segura
 from conxml.config import Config
-from conxml.sat.boveda_firma import archivos_guardados, guardar_archivos, quitar_archivos, carpeta_firma
+from conxml.sat.boveda_firma import archivos_guardados, guardar_archivos, quitar_archivos, carpeta_firma, revision_firma, validar_origenes
 from conxml.sat.descarga_masiva import (
     ClienteDescargaSAT,
     CredencialEFirma,
@@ -390,7 +390,11 @@ class PantallaDescargas(ctk.CTkFrame):
             self._cer.set(str(guardados[0]) if guardados else "")
             self._key.set(str(guardados[1]) if guardados else "")
         guardados = archivos_guardados(Config(), cliente)
-        administrada = guardados and guardados[0].parent == carpeta_firma(Config(), cliente)
+        if not guardados and cliente:
+            aviso = revision_firma(Config(), cliente)
+            if aviso:
+                self._estado_lbl.configure(text=aviso)
+        administrada = guardados and guardados[0].parent.name not in {"entrada", "Firmas"}
         self._btn_quitar_firma.configure(state="normal" if administrada else "disabled")
 
     def _guardar_archivos_firma(self) -> None:
@@ -420,7 +424,7 @@ class PantallaDescargas(ctk.CTkFrame):
             return
         try:
             quitar_archivos(Config(), cliente)
-        except OSError as exc:
+        except (ValueError, OSError) as exc:
             messagebox.showerror("e.firma local", str(exc), parent=self)
             return
         if self._cer.get() == str(guardados[0]):
@@ -433,6 +437,10 @@ class PantallaDescargas(ctk.CTkFrame):
         cer, key, password = self._cer.get().strip(), self._key.get().strip(), self._password.get()
         if not cer or not key or not password:
             raise ErrorDescargaSAT("Selecciona el .cer, el .key e ingresa la contraseña de la e.firma.")
+        try:
+            validar_origenes(Config(), self.app.cliente_actual, cer, key)
+        except (ValueError, OSError) as exc:
+            raise ErrorDescargaSAT(str(exc)) from exc
         return cer, key, password
 
     def _datos_cliente(self) -> tuple[str, str]:
@@ -775,7 +783,8 @@ class PantallaDescargas(ctk.CTkFrame):
             dialogo.destroy()
             def trabajo():
                 paquetes = paquetes_locales(Config(), datos['cliente'], datos['id_sat'])
-                exportar_paquetes(paquetes, Path(destino), xml=xml)
+                exportar_paquetes(paquetes, Path(destino), xml=xml, config=Config(),
+                                  cliente=datos['cliente'], solicitud=datos['id_sat'])
             self.app.ejecutar(trabajo, lambda _: self._estado_lbl.configure(text=f'Guardado en: {destino}'),
                               'Guardando descarga SAT', al_error=self._presentar_error)
         BotonPrimario(dialogo, 'Guardar ZIP', lambda: guardar(False)).pack(padx=16, pady=(0, 8), fill='x')
