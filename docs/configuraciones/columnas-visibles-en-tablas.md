@@ -65,6 +65,13 @@ Borrar el JSON restaura todas las columnas.
 
 ## 4. Cómo replicarlo en una tabla nueva (checklist)
 
+Las tablas nuevas también deben ajustar sus columnas al texto y conservar
+desplazamiento horizontal cuando la ventana no tenga espacio. Usa
+`conxml.ui.tablas.ajustar_columnas(tabla)` después de cargar filas para medir
+encabezados y contenido. Para cantidades, usa
+`conxml.ui.tablas.formato_monto(valor)`; presenta separador de miles, dos
+decimales y el prefijo `$ ` (por ejemplo, `$ 63,000.00`).
+
 1. **Define tus columnas** como lista de tuplas `(clave, encabezado, ancho)`:
 
    ```python

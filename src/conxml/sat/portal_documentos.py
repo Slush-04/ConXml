@@ -42,7 +42,7 @@ def es_sat(url):
         return False
 
 
-def _abrir(playwright, perfil, *, pruebas=False, segundo_plano=False):
+def _abrir(playwright, perfil, *, pruebas=False, segundo_plano=False, permitir_descargas=True):
     """Perfil exclusivo y desechable. Recibe como descargas incluso los PDF en ventanas nuevas."""
     preferencias = Path(perfil) / "Default" / "Preferences"
     preferencias.parent.mkdir(parents=True, exist_ok=True)
@@ -57,7 +57,7 @@ def _abrir(playwright, perfil, *, pruebas=False, segundo_plano=False):
         try:
             contexto = playwright.chromium.launch_persistent_context(
                 perfil, channel=canal, chromium_sandbox=True, headless=pruebas or segundo_plano, offline=pruebas, timeout=15000,
-                accept_downloads=True, locale="es-MX", service_workers="block",
+                accept_downloads=permitir_descargas, locale="es-MX", service_workers="block",
             )
             contexto.conxml_sin_red = pruebas
             return contexto

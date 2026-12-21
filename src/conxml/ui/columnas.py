@@ -127,7 +127,7 @@ class DialogoColumnas(ctk.CTkToplevel):
             ctk.CTkCheckBox(
                 marco, text=texto, variable=var,
                 fg_color=th.PRIMARIO, hover_color=th.PRIMARIO_HOVER,
-                border_color=th.BORDE, text_color=th.TEXTO,
+                border_color=th.BORDE_CASILLA, text_color=th.TEXTO,
                 corner_radius=4, font=(th.FUENTE, th.TAM_BODY),
             ).pack(anchor="w", padx=8, pady=3)
             self._vars[clave] = var

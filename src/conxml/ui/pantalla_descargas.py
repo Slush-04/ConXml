@@ -4,12 +4,13 @@ from __future__ import annotations
 import tkinter as tk
 import json
 import sqlite3
+import time
 from datetime import date
 from pathlib import Path
+from conxml.archivos import abrir_local
 from tkinter import filedialog, messagebox, ttk
 
 import customtkinter as ctk
-from PIL import ImageTk
 
 from conxml.catalog.db import Catalogo
 from conxml.boveda import clave_segura
@@ -67,8 +68,6 @@ class PantallaDescargas(ctk.CTkFrame):
             font=(th.FUENTE, th.TAM_BODY, "bold"), anchor="w",
         )
         self._cliente_lbl.pack(fill="x", padx=8, pady=(12, 4))
-        self._destino_lbl = ctk.CTkLabel(self._contenedor, text="", anchor="w", justify="left", wraplength=650, text_color=th.TEXTO_SECUNDARIO)
-        self._destino_lbl.pack(fill="x", padx=8, pady=(0, 8))
 
         formulario = PanelCard(self._contenedor)
         formulario.pack(fill="x", pady=(8, 10))
@@ -85,12 +84,17 @@ class PantallaDescargas(ctk.CTkFrame):
         self._cer = tk.StringVar()
         self._key = tk.StringVar()
         self._password = tk.StringVar()
+        self._cliente_sesion: str | None = None
+        self._ultima_actividad = time.monotonic()
+        self._caducidad_after = None
+        self._bind_key_id = tk.Misc.bind(self.winfo_toplevel(), "<KeyPress>", self._actividad_sesion, add="+")
+        self._bind_button_id = tk.Misc.bind(self.winfo_toplevel(), "<ButtonPress>", self._actividad_sesion, add="+")
         ctk.CTkLabel(cred, text="Certificado e.firma (.cer)", text_color=th.TEXTO, anchor="w").grid(row=1, column=0, columnspan=2, sticky="ew")
         ctk.CTkEntry(cred, textvariable=self._cer, placeholder_text="Selecciona el archivo .cer").grid(row=2, column=0, padx=(0, 8), pady=(2, 8), sticky="ew")
-        BotonSecundario(cred, "Examinar", self._elegir_cer).grid(row=2, column=1, pady=(2, 8))
+        BotonSecundario(cred, "Examinar", self._elegir_cer, image=icono("boveda", th.TEXTO, 16)).grid(row=2, column=1, pady=(2, 8))
         ctk.CTkLabel(cred, text="Llave privada (.key)", text_color=th.TEXTO, anchor="w").grid(row=3, column=0, columnspan=2, sticky="ew")
         ctk.CTkEntry(cred, textvariable=self._key, placeholder_text="Selecciona el archivo .key").grid(row=4, column=0, padx=(0, 8), pady=(2, 8), sticky="ew")
-        BotonSecundario(cred, "Examinar", self._elegir_key).grid(row=4, column=1, pady=(2, 8))
+        BotonSecundario(cred, "Examinar", self._elegir_key, image=icono("boveda", th.TEXTO, 16)).grid(row=4, column=1, pady=(2, 8))
         ctk.CTkLabel(cred, text="Contraseña de .key", text_color=th.TEXTO, anchor="w").grid(row=5, column=0, columnspan=2, sticky="ew")
         ctk.CTkEntry(cred, textvariable=self._password, show="●", placeholder_text="Se usa solo durante la operación").grid(row=6, column=0, columnspan=2, pady=(2, 8), sticky="ew")
         acciones_firma = BarraAdaptable(cred)
@@ -103,6 +107,7 @@ class PantallaDescargas(ctk.CTkFrame):
             acciones_firma, "Activar seguimiento", self._alternar_seguimiento,
         )
         acciones_firma.agregar(self._btn_seguimiento)
+        acciones_firma.agregar(BotonSecundario(acciones_firma, "Bóveda", self._abrir_boveda))
 
         solicitud = ctk.CTkFrame(formulario, fg_color="transparent")
         solicitud.grid(row=0, column=2, sticky="nsew", padx=(12, 16), pady=14)
@@ -151,7 +156,8 @@ class PantallaDescargas(ctk.CTkFrame):
         )
         nota.grid(row=4, column=0, sticky="ew", pady=(6, 4))
         texto_adaptable(nota, solicitud)
-        self._btn_solicitar = BotonPrimario(solicitud, "Solicitar al SAT", self._solicitar)
+        self._btn_solicitar = BotonPrimario(solicitud, "Solicitar al SAT", self._solicitar,
+                                           image=icono("descargas", "#FFFFFF", 16))
         self._btn_solicitar.grid(row=5, column=0, pady=(4, 0), sticky="")
 
         historial = PanelCard(self._contenedor)
@@ -167,6 +173,8 @@ class PantallaDescargas(ctk.CTkFrame):
         texto_adaptable(self._estado_lbl, cabecera, margen=200)
         self._btn_verificar = BotonSecundario(cabecera, "Consultar / descargar", self._verificar)
         self._btn_verificar.grid(row=0, column=1, sticky="e")
+        BotonSecundario(cabecera, "Conciliación SAT", lambda: self.app.navegar("cotejo")).grid(
+            row=0, column=2, padx=(8, 0))
         marco = ctk.CTkFrame(historial, fg_color="transparent")
         marco.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16))
         marco.rowconfigure(0, weight=1); marco.columnconfigure(0, weight=1)
@@ -186,17 +194,18 @@ class PantallaDescargas(ctk.CTkFrame):
                 anchor="w", stretch=(col == "mensaje"),
             )
         self._tabla.grid(row=0, column=0, sticky="nsew")
-        self._icono_bajar = ImageTk.PhotoImage(icono('descargas', th.PRIMARIO).cget('light_image').resize((18, 18)), master=self._tabla)
+        self._icono_bajar = icono(
+            "descargas", th.PRIMARIO, master=self._tabla
+        ).create_scaled_photo_image(1, "light")
         self._descargables = set()
         self._tabla.sheet.bind('<<SheetRedrawn>>', self._dibujar_bajar, add='+')
         tk.Misc.bind(self._tabla.sheet.MT, '<ButtonRelease-1>', self._clic_bajar, add='+')
         tk.Misc.bind(self._tabla.sheet.MT, '<Configure>', self._programar_ajuste_historial, add='+')
-        nota_historial = ctk.CTkLabel(historial, text='Disponibles durante 14 días desde su creación. ↓ Guarda el ZIP o extrae los XML.',
+        nota_historial = ctk.CTkLabel(historial, text='Descargas normales · ZIP durante 14 días. Para conciliaciones, selecciona la fila y pulsa Consultar / descargar.',
                                     text_color=th.TEXTO_SECUNDARIO, font=(th.FUENTE, th.TAM_NOTA), anchor='w', justify='left')
         nota_historial.grid(row=2, column=0, sticky='ew', padx=16, pady=(0, 12))
         texto_adaptable(nota_historial, historial, margen=32)
         texto_adaptable(self._cliente_lbl, self._contenedor)
-        texto_adaptable(self._destino_lbl, self._contenedor)
         self.botones = [self._btn_solicitar, self._btn_verificar, self._btn_seguimiento]
         tk.Misc.bind(formulario, "<Configure>", self._al_redimensionar_formulario, add="+")
         if getattr(app, 'db_path', None):
@@ -236,6 +245,11 @@ class PantallaDescargas(ctk.CTkFrame):
 
     def al_mostrar(self) -> None:
         cliente = self.app.cliente_actual
+        if self._cliente_sesion != cliente:
+            self._limpiar_sesion()
+            self._cliente_sesion = cliente
+        self._ultima_actividad = time.monotonic()
+        self._programar_caducidad()
         if not cliente:
             self.app.cambiar_cliente()
             return
@@ -248,11 +262,15 @@ class PantallaDescargas(ctk.CTkFrame):
         self._rfc_visible = rfc
         self._mostrar_firma_cliente(cliente)
         self._actualizar_aviso_seguimiento()
-        config = Config()
-        modo = "XML organizados y ZIP" if config.modo_descarga_sat == "zip" else "XML organizados e importados"
-        destino = config.carpeta_zip_sat if config.modo_descarga_sat == "zip" else config.carpeta_boveda
-        self._destino_lbl.configure(text=f"Guardado: {modo}\nDestino: {destino}\nPuedes cambiarlo en Configuración.")
         self._renderizar_historial(solicitudes)
+
+    def _abrir_boveda(self):
+        try:
+            ruta = Path(Config().carpeta_boveda)
+            ruta.mkdir(parents=True, exist_ok=True)
+            abrir_local(ruta)
+        except OSError as exc:
+            messagebox.showerror("Bóveda", str(exc), parent=self)
 
     def _actualizar_aviso_seguimiento(self) -> None:
         activo = self._rfc_visible in self._firmas_activas
@@ -353,6 +371,11 @@ class PantallaDescargas(ctk.CTkFrame):
             self._estado_lbl.configure(text=f"Seguimiento automático: {recuperados} solicitud(es) recuperada(s).")
         elif errores:
             self._estado_lbl.configure(text=f"Seguimiento automático: {errores[0]}")
+        for datos, resultado, _ in resultados:
+            if (resultado and datos["cliente"] == self.app.cliente_actual
+                    and resultado.respuesta.codigo_estado_solicitud == "5002"):
+                self._estado_lbl.configure(text=resultado.respuesta.mensaje)
+                break
         self._programar_revision()
 
     def _error_revision_automatica(self, error: Exception) -> None:
@@ -361,6 +384,13 @@ class PantallaDescargas(ctk.CTkFrame):
         self._programar_revision()
 
     def destroy(self) -> None:
+        self._limpiar_sesion()
+        for sequence, binding_id in (("<KeyPress>", self._bind_key_id),
+                                     ("<ButtonPress>", self._bind_button_id)):
+            try:
+                tk.Misc.unbind(self.winfo_toplevel(), sequence, binding_id)
+            except (tk.TclError, AttributeError):
+                pass
         for atributo in ('_periodica_after', '_ajuste_historial'):
             pendiente = getattr(self, atributo, None)
             if pendiente is not None:
@@ -371,6 +401,38 @@ class PantallaDescargas(ctk.CTkFrame):
             self._revision_after = None
         self._firmas_activas.clear()
         super().destroy()
+
+    def al_ocultar(self) -> None:
+        self._limpiar_sesion()
+
+    def _actividad_sesion(self, _evento=None) -> None:
+        if self.winfo_ismapped() and self._password.get():
+            self._ultima_actividad = time.monotonic()
+            self._programar_caducidad()
+
+    def _programar_caducidad(self) -> None:
+        if self._caducidad_after:
+            self.after_cancel(self._caducidad_after)
+        if self.winfo_ismapped() and self._password.get():
+            self._caducidad_after = self.after(30 * 60 * 1000, self._caducar_sesion)
+
+    def _caducar_sesion(self) -> None:
+        self._caducidad_after = None
+        restante = 30 * 60 - (time.monotonic() - self._ultima_actividad)
+        if restante > 0:
+            self._caducidad_after = self.after(int(restante * 1000), self._caducar_sesion)
+        else:
+            self._limpiar_sesion()
+
+    def _limpiar_sesion(self) -> None:
+        if self._caducidad_after:
+            try:
+                self.after_cancel(self._caducidad_after)
+            except tk.TclError:
+                pass
+            self._caducidad_after = None
+        self._password.set("")
+        self._cliente_sesion = None
 
     def _elegir_cer(self) -> None:
         ruta = filedialog.askopenfilename(parent=self, title="Seleccionar certificado e.firma", filetypes=[("Certificado SAT", "*.cer *.crt"), ("Todos los archivos", "*.*")])
@@ -435,12 +497,18 @@ class PantallaDescargas(ctk.CTkFrame):
 
     def _credenciales(self) -> tuple[str, str, str]:
         cer, key, password = self._cer.get().strip(), self._key.get().strip(), self._password.get()
+        if self._cliente_sesion is not None and self._cliente_sesion != self.app.cliente_actual:
+            self._limpiar_sesion()
+        if self._cliente_sesion is None:
+            self._cliente_sesion = self.app.cliente_actual
         if not cer or not key or not password:
             raise ErrorDescargaSAT("Selecciona el .cer, el .key e ingresa la contraseña de la e.firma.")
         try:
             validar_origenes(Config(), self.app.cliente_actual, cer, key)
         except (ValueError, OSError) as exc:
             raise ErrorDescargaSAT(str(exc)) from exc
+        self._ultima_actividad = time.monotonic()
+        self._programar_caducidad()
         return cer, key, password
 
     def _datos_cliente(self) -> tuple[str, str]:
@@ -555,6 +623,9 @@ class PantallaDescargas(ctk.CTkFrame):
         if not seleccion:
             messagebox.showinfo("Descarga SAT", "Selecciona una solicitud del historial.", parent=self)
             return
+        if seleccion[0] in getattr(self, "_conciliaciones", {}):
+            self._ver_cotejo(seleccion[0])
+            return
         try:
             cer, key, password = self._credenciales()
             cliente, _ = self._datos_cliente()
@@ -603,7 +674,9 @@ class PantallaDescargas(ctk.CTkFrame):
         texto = f"{estado}. CFDI: {respuesta.numero_cfdis}. XML organizados: {copiados}; incorporados al visor: {insertados}."
         if datos.get("modo_guardado") == "zip":
             texto = f"{estado}. Paquetes ZIP guardados: {copiados}. XML organizados e importados."
-        if respuesta.estado == 3 and datos.get("recuperado"):
+        if respuesta.estado == 5:
+            texto = f"Rechazada. {respuesta.mensaje}"
+        elif respuesta.estado == 3 and datos.get("recuperado"):
             texto = f"{estado}. Esta solicitud ya se había recuperado; no se volvió a descargar el paquete."
         elif respuesta.estado == 3 and not recuperada:
             texto = "Terminada. El SAT aún no entregó los paquetes; ConXml volverá a consultar."
@@ -616,14 +689,41 @@ class PantallaDescargas(ctk.CTkFrame):
             if admin:
                 admin._cargar_tabla()
 
+    def _ver_cotejo(self, iid):
+        from conxml.conciliacion import Periodo
+        cliente, mes, direccion, estado = self._conciliaciones[iid]
+        if cliente != self.app.cliente_actual or self.app._ocupada:
+            return
+        _, rfc = self._datos_cliente()
+        periodo = Periodo(cliente, rfc, mes, direccion)
+        if estado == "Completada" or estado.startswith(("Rechazada ·", "Vencida ·", "Error ·")):
+            self.app._crear_pantalla("cotejo").periodo_inicial = periodo
+            self.app.navegar("cotejo")
+        else:
+            from conxml.ui.descarga_conciliacion import DescargaConciliacion
+            DescargaConciliacion(self, cliente, rfc, periodo)
+
     def _renderizar_historial(self, filas) -> None:
+        from conxml.conciliacion import solicitudes
+        cliente = self.app.cliente_actual
+        extras = solicitudes(getattr(self.app, "db_path", Config().db_path), cliente)
+        self._conciliaciones = {}
+        total = len(filas) + len(extras)
         self._descargables = set()
         seleccion = set(self._tabla.selection())
         self._estado_lbl.configure(
-            text=(f"{len(filas)} solicitudes de este cliente" if filas
+            text=(f"{total} solicitudes de este cliente" if total
                   else "Aún no hay solicitudes para este cliente.")
         )
         self._tabla.delete(*self._tabla.get_children())
+        for mes, direccion, tipo, folio, estado, fecha, cantidad in extras:
+            iid = f"cotejo-{tipo}-{mes}-{direccion}-{folio}"
+            self._conciliaciones[iid] = (cliente, mes, direccion, estado)
+            nombre = "Metadatos" if tipo == "Metadata" else "Recuperar faltantes"
+            self._tabla.insert("", "end", iid=iid, values=(folio or "Sin folio", direccion, mes,
+                estado, cantidad if cantidad is not None else "—", f"Conciliación · {nombre} · {fecha[:10]}", "—"))
+            if iid in seleccion:
+                self._tabla.selection_set(iid)
         for fila in filas:
             desde = date.fromisoformat(fila['fecha_inicial']).strftime("%d/%m/%Y")
             hasta = date.fromisoformat(fila['fecha_final']).strftime("%d/%m/%Y")
@@ -707,6 +807,9 @@ class PantallaDescargas(ctk.CTkFrame):
         self._bajar(solicitud)
 
     def _bajar(self, solicitud):
+        if solicitud in getattr(self, "_conciliaciones", {}):
+            self._ver_cotejo(solicitud)
+            return
         config = Config()
         limpiar_vencidas(config, self.app.db_path)
         with Catalogo(self.app.db_path) as cat:

@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import calendar
+from conxml.boveda import MESES_LARGOS
 import tkinter as tk
 from datetime import date, datetime
 
 import customtkinter as ctk
 
 from conxml.ui import theme as th
+from conxml.ui.iconos import icono
 
 
 class SelectorFecha(ctk.CTkFrame):
@@ -35,10 +37,10 @@ class SelectorFecha(ctk.CTkFrame):
         self._entrada.bind("<FocusOut>", lambda _event: self._normalizar())
         self._entrada.bind("<Down>", lambda _event: self._abrir_calendario())
         ctk.CTkButton(
-            self, text="▾", width=28, height=32,
+            self, text="", image=icono("calendario", th.TEXTO_SECUNDARIO, 16), width=28, height=32,
             fg_color=th.FONDO_TARJETA, hover_color=th.PRIMARIO_FONDO,
             text_color=th.TEXTO_SECUNDARIO, border_width=1,
-            border_color=th.BORDE, corner_radius=th.RADIO_CAMPO,
+            border_color=th.BORDE_CONTROL, corner_radius=th.RADIO_CAMPO,
             font=(th.FUENTE, th.TAM_BODY, "bold"),
             command=self._abrir_calendario,
         ).pack(side="left", padx=(4, 0))
@@ -97,8 +99,10 @@ class SelectorFecha(ctk.CTkFrame):
             command=lambda: self._mover_mes(-1),
         )
         self._btn_mes_anterior.pack(side="left")
-        self._lbl_mes = ctk.CTkLabel(
-            cabecera, text="", text_color=th.TEXTO,
+        self._vista_meses = False
+        self._lbl_mes = ctk.CTkButton(
+            cabecera, text="", text_color=th.TEXTO, width=120, height=28,
+            command=self._alternar_vista, fg_color="transparent", hover_color=th.PRIMARIO_FONDO,
             font=(th.FUENTE, th.TAM_BODY, "bold"),
         )
         self._lbl_mes.pack(side="left", fill="x", expand=True)
@@ -108,6 +112,13 @@ class SelectorFecha(ctk.CTkFrame):
             command=lambda: self._mover_mes(1),
         ).pack(side="right")
 
+        self._marco_meses = ctk.CTkFrame(contenido, fg_color="transparent")
+        for i, nombre in enumerate(MESES_LARGOS):
+            self._marco_meses.columnconfigure(i % 3, weight=1)
+            self._marco_meses.rowconfigure(i // 3, weight=1)
+            ctk.CTkButton(self._marco_meses, text=nombre[:3], width=58,
+                          command=lambda m=i+1: self._elegir_mes(m)).grid(
+                row=i // 3, column=i % 3, sticky="nsew", padx=3, pady=3)
         self._marco_dias = ctk.CTkFrame(contenido, fg_color="transparent")
         self._marco_dias.pack(fill="both", expand=True, pady=(6, 0))
         for columna, nombre in enumerate(("Lu", "Ma", "Mi", "Ju", "Vi", "Sá", "Do")):
@@ -128,23 +139,39 @@ class SelectorFecha(ctk.CTkFrame):
         popup.deiconify()
         popup.focus_force()
 
+    def _alternar_vista(self):
+        self._vista_meses = not self._vista_meses
+        if self._vista_meses:
+            self._marco_dias.pack_forget()
+            self._marco_meses.pack(fill="both", expand=True, pady=(6, 0))
+            self._lbl_mes.configure(text=str(self._mes_mostrado.year))
+        else:
+            self._marco_meses.pack_forget()
+            self._marco_dias.pack(fill="both", expand=True, pady=(6, 0))
+            self._dibujar_dias()
+
+    def _elegir_mes(self, mes):
+        self._mes_mostrado = self._mes_mostrado.replace(month=mes)
+        self._alternar_vista()
+
     def _mover_mes(self, desplazamiento: int) -> None:
+        if self._vista_meses:
+            desplazamiento *= 12
         mes = self._mes_mostrado.month - 1 + desplazamiento
         anio = self._mes_mostrado.year + mes // 12
         if not 1 <= anio <= 9999:
             return
         mes = mes % 12 + 1
         self._mes_mostrado = date(anio, mes, 1)
-        self._dibujar_dias()
+        if self._vista_meses:
+            self._lbl_mes.configure(text=str(anio))
+        else:
+            self._dibujar_dias()
 
     def _dibujar_dias(self) -> None:
         if self._popup is None or not self._popup.winfo_exists():
             return
-        meses = (
-            "", "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
-            "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
-        )
-        self._lbl_mes.configure(text=f"{meses[self._mes_mostrado.month]} {self._mes_mostrado.year}")
+        self._lbl_mes.configure(text=f"{MESES_LARGOS[self._mes_mostrado.month - 1]} {self._mes_mostrado.year}")
         for hijo in self._marco_dias.grid_slaves():
             if int(hijo.grid_info().get("row", 0)) > 0:
                 hijo.destroy()

@@ -28,7 +28,7 @@ def guardar_paquete(
         raise ValueError("Modo de descarga desconocido")
     with tempfile.TemporaryDirectory(prefix="conxml-sat-") as temporal:
         guardar_paquete_zip(contenido, temporal)
-        copia = copiar_xmls(temporal, config, cliente, rfc)
+        copia = copiar_xmls(temporal, config, cliente, rfc, deduplicar_uuid=True)
     if copia.errores:
         return ResultadoGuardado(copia.copiados, copia.errores, copia.archivos,
                                  detalle_errores=copia.detalle_errores)

@@ -68,6 +68,14 @@ def test_pantallas(tmp_path, monkeypatch):
         doc.save()
         monkeypatch.setattr("tkinter.filedialog.askopenfilename", lambda **kw: str(pdf))
         for clave in servicios.SERVICIOS:
+            if clave == "certificados":
+                assert "certificados" not in app._botones
+                assert app._grupo_de["vencimientos"] == "servicios"
+                app.navegar(clave)
+                ventana.update()
+                assert app._pantalla_actual is app._pantallas["vencimientos"]
+                assert "Vencimiento" in app._pantalla_actual.tabla["columns"]
+                continue
             assert app._grupo_de[clave] == "servicios"
             app._botones[clave].invoke()
             panel = app._pantalla_actual
@@ -76,6 +84,12 @@ def test_pantallas(tmp_path, monkeypatch):
                 assert len(list(panel.ruta.glob("*.pdf"))) == 1
             ventana.update()
             assert panel.rfc == RFC
+            from conxml.directorios import carpeta_cliente
+            abiertas = []
+            monkeypatch.setattr(panel, "_abrir", abiertas.append)
+            panel._carpeta_cliente()
+            panel._carpeta()
+            assert abiertas == [carpeta_cliente(Config(), "demo", RFC), panel.ruta]
 
     finally:
         ventana.destroy()

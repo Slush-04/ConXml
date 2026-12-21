@@ -30,7 +30,7 @@ class Actualizaciones:
         self.progress_bar = None
         self.progress_label = None
         self.button = ctk.CTkButton(app._marco_bd, text='↻ Versión', width=112, height=28,
-                                   fg_color=th.SIDEBAR_HOVER, hover_color=th.PRIMARIO_HOVER, text_color=th.SIDEBAR_TEXTO_ACTIVO,
+                                   fg_color=th.SIDEBAR_HOVER, hover_color=th.SIDEBAR_ACTIVO, text_color=th.SIDEBAR_TEXTO_ACTIVO,
                                    command=self.click)
         self.button.pack(fill='x', pady=(0, 8), before=app._lbl_version)
         self.tooltip = ctk.CTkLabel(app, text='Buscar actualización', fg_color=th.FONDO_ENTRADA)
@@ -55,12 +55,15 @@ class Actualizaciones:
         if self.closed or self.checking:
             return
         self.checking = True
+        # Capturar solo servicios y datos. Retener self puede destruir Tk en este hilo.
+        updater, salida = self.updater, self.queue
+
         def work():
             try:
-                self.queue.put((self.updater.check(), None, manual))
+                salida.put((updater.check(), None, manual))
             except Exception as exc:
-                self.queue.put((None, str(exc), manual))
-        threading.Thread(target=work, daemon=True).start()
+                salida.put((None, str(exc), manual))
+        threading.Thread(target=work, daemon=True, name="conxml-updates").start()
 
     def _poll(self):
         if self.closed:

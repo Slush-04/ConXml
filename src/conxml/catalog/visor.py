@@ -6,6 +6,7 @@ import math
 import sqlite3
 from threading import Event
 
+from conxml.boveda import MESES, MESES_LARGOS
 from conxml.catalog.db import Catalogo, _COLUMNAS
 from conxml.catalog import filas_visor as formato
 from conxml.cfdi import catalogos
@@ -85,6 +86,7 @@ class PaginaVisor:
     filas: list
     resumen: dict
     revision: tuple | None = None
+    boveda: tuple[tuple[str, str, str], ...] = ()
 
 
 class _SumaDecimal:
@@ -163,6 +165,12 @@ class LectorVisor:
         self.doc_scope = ('FROM doctos_relacionados dd JOIN pagos_activos pp ON pp.id=dd.pago_id '
                           'WHERE dd.uuid_doc=c.uuid')
         self.extra = {}
+        if q.clave == 'cfdi40':
+            self.extra['cotejo'] = """COALESCE((SELECT r.estado FROM cotejo_resultado r
+                JOIN clientes cl ON cl.clave=r.cliente AND cl.rfc=r.rfc
+                WHERE r.cliente=c.cliente AND r.periodo=substr(c.fecha,1,7)
+                AND r.direccion=CASE WHEN c.emisor_rfc=r.rfc THEN 'Emitidos' ELSE 'Recibidos' END
+                AND r.uuid=upper(c.uuid) LIMIT 1),'Sin revisar')"""
         if q.clave == 'facturas_ppd':
             self.extra = self._extras_ppd()
         elif q.clave == 'facturas_p':
@@ -252,6 +260,8 @@ class LectorVisor:
             f = None
         extra = {c: fila['x_' + c] for c in self.extra}
         fn = getattr(formato, self.q.clave)
+        if self.q.clave == 'cfdi40':
+            c.update(extra)
         if self.q.clave in ('cfdi40', 'nomina'):
             return fn(c)
         if self.q.clave in ('conciliacion', 'doctos'):
@@ -310,7 +320,30 @@ class LectorVisor:
                    if self.q.modo == 'pagos' else consulta_conteo)
         resumen = anterior.resumen if reutilizable else self._calculo(('resumen', revision, alcance), self.resumen, revision)
         self.comprobar()
-        return PaginaVisor(self.q, indice, total, filas, resumen, revision)
+        boveda = anterior.boveda if reutilizable else self._calculo(
+            ('boveda', revision, self.q.cliente), self._resumen_boveda, revision)
+        return PaginaVisor(self.q, indice, total, filas, resumen, revision, boveda)
+
+    def _resumen_boveda(self):
+        filas = self._ejecutar("""
+            SELECT DISTINCT substr(c.fecha,1,7) AS periodo,
+                   CASE WHEN c.emisor_rfc = cl.rfc THEN 'Emitidas'
+                        WHEN c.receptor_rfc = cl.rfc THEN 'Recibidas'
+                        ELSE 'Sin clasificar' END AS direccion
+            FROM seleccion_boveda s JOIN comprobantes c ON c.uuid = s.uuid
+            LEFT JOIN clientes cl ON cl.clave = s.cliente
+            WHERE s.cliente = ? ORDER BY 1, 2
+        """, (self.q.cliente,))
+        periodos = {}
+        for periodo, direccion in filas:
+            anio, _, mes = periodo.partition("-")
+            if mes.isdecimal() and 1 <= int(mes) <= 12:
+                periodos.setdefault((direccion, anio), []).append(int(mes))
+        return tuple(
+            (direccion, MESES_LARGOS[meses[0] - 1] if len(meses) == 1 else
+             "-".join(MESES[m - 1] for m in meses), anio)
+            for (direccion, anio), meses in periodos.items()
+        )
 
     def uuids(self):
         return {fila[0] for fila in self._ejecutar(self.cte + 'SELECT DISTINCT c.uuid FROM '

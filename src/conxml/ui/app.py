@@ -33,24 +33,23 @@ from conxml.ui.pantalla_boveda import PantallaBoveda
 from conxml.ui.pantalla_clientes import PantallaClientes
 from conxml.ui.pantalla_descargas import PantallaDescargas
 from conxml.ui.pantalla_resumen import PantallaResumen
-from conxml.ui.iconos import icono
+from conxml.ui.iconos import Icono, icono
 from conxml.ui.actualizaciones import Actualizaciones
 from conxml.ui.introduccion import primera_apertura, mostrar_introduccion
 from conxml.ui.ubicacion_datos import preparar_ubicacion
 
 TRAMITES = {
-    "cola_sat": "Cola de trámites",
-    "expediente": "Expediente fiscal",
-    "vencimientos": "Vencimientos",
     "opinion": "Opinión 32-D",
     "constancia": "Constancia fiscal",
-    "certificados": "Certificados digitales",
+    "vencimientos": "Certificados digitales",
+    "buzon": "Buzón Tributario",
 }
 
 SECCIONES = [
     ("admin_xml", "COMPROBANTES", [
         ("descargas", "Descargas SAT"),
         ("admin40", "XML 4.0"),
+        ("cotejo", "Conciliación SAT"),
         ("pagos", "Conciliación de pagos"),
         ("nomina", "Recibos de nómina"),
         ("diot", "Reporte DIOT"),
@@ -71,6 +70,7 @@ TEXTO_NAV_COMPLETO = {
     "descargas": "Descargas SAT",
     "resumen": "Resumen",
     "admin40": "XML 4.0",
+    "cotejo": "Conciliación SAT",
     "pagos": "Conciliación de pagos",
     "nomina": "Recibos de nómina",
     "diot": "Reporte DIOT",
@@ -80,12 +80,13 @@ TEXTO_NAV_COMPLETO = {
     "ayuda": "Ayuda",
 }
 TEXTO_NAV_BREVE = {
-    "cola_sat": "Trámites",
-    "expediente": "Expediente", "vencimientos": "Vigencias",
-    "opinion": "32-D", "constancia": "Constancia", "certificados": "Certificados",
+    "buzon": "Buzón",
+    "vencimientos": "Certificados",
+    "opinion": "32-D", "constancia": "Constancia",
     "descargas": "Descargas",
     "resumen": "Resumen",
     "admin40": "XML 4.0",
+    "cotejo": "Conciliación SAT",
     "pagos": "Pagos",
     "nomina": "Nómina",
     "diot": "DIOT",
@@ -105,21 +106,10 @@ TITULO_GRUPO_BREVE = {
 }
 
 
-class LogoLateral(ctk.CTkImage):
-    """Escala el logotipo en el intérprete Tk dueño de esta ventana."""
-
+class LogoLateral(Icono):
     def __init__(self, master, ruta):
-        self.master = master
         with Image.open(ruta) as imagen:
-            super().__init__(light_image=imagen.copy(), size=(22, 22))
-        self._fotos = {}
-
-    def create_scaled_photo_image(self, widget_scaling, appearance_mode):
-        lado = max(1, round(22 * widget_scaling))
-        if lado not in self._fotos:
-            imagen = self.cget("light_image").resize((lado, lado), Image.Resampling.LANCZOS)
-            self._fotos[lado] = ImageTk.PhotoImage(imagen, master=self.master)
-        return self._fotos[lado]
+            super().__init__(imagen.copy(), (22, 22), master)
 
 
 def _ruta_icono(extension: str) -> Path | None:
@@ -138,6 +128,17 @@ def _aplicar_icono(raiz: ctk.CTk) -> None:
     ruta_ico = _ruta_icono("ico")
     try:
         if ruta_png is not None:
+            if sys.platform == "win32":
+                # Ofrecer tamaños de barra de título y de tareas para cada DPI.
+                with Image.open(ruta_png) as original:
+                    fotos = [
+                        ImageTk.PhotoImage(original.resize((n, n), Image.Resampling.LANCZOS), master=raiz)
+                        for n in (512, 256, 64, 48, 40, 32, 24, 20, 16)
+                    ]
+                raiz.wm_iconbitmap()
+                raiz.iconphoto(True, *fotos)
+                raiz._icono_conxml = fotos
+                return
             foto = tk.PhotoImage(file=str(ruta_png), master=raiz)
             raiz._icono_conxml = foto
             raiz.wm_iconbitmap()
@@ -202,7 +203,7 @@ class ConXmlApp(ctk.CTkFrame):
         self.rowconfigure(0, weight=0)
         self.rowconfigure(1, weight=1)
 
-        # Panel lateral oscuro (Sidebar)
+        # Panel lateral
         self._panel_lateral = ctk.CTkFrame(
             self,
             width=resp.ANCHO_SIDEBAR,
@@ -239,7 +240,7 @@ class ConXmlApp(ctk.CTkFrame):
         self._lbl_subtitulo.pack(anchor="w", padx=16, pady=(0, 20))
 
         self._marco_cliente = ctk.CTkFrame(
-            self._panel_lateral, fg_color=th.SIDEBAR_HOVER, corner_radius=6
+            self._panel_lateral, fg_color=th.FONDO_ENTRADA, corner_radius=th.RADIO_PANEL
         )
         self._marco_cliente.pack(fill="x", padx=10, pady=(0, 14))
         ctk.CTkLabel(
@@ -368,6 +369,7 @@ class ConXmlApp(ctk.CTkFrame):
         # Las tablas administrativas se crean al abrir cada sección por primera vez.
         self._pantallas.update(dict.fromkeys(TRAMITES))
         self._pantallas["admin40"] = None
+        self._pantallas["cotejo"] = None
         self._pantallas["pagos"] = None
         self._pantallas["nomina"] = None
         self._pantallas["ajustes"] = PantallaAjustes(self._contenido, self)
@@ -433,9 +435,15 @@ class ConXmlApp(ctk.CTkFrame):
                                     parent=self.master)
 
         ctk.CTkButton(ventana, text="Ver introducción", command=ver_intro,
-                      fg_color=th.PRIMARIO, hover_color=th.PRIMARIO_HOVER,
+                      fg_color=th.ACCION, hover_color=th.ACCION_HOVER,
                       font=(th.FUENTE, th.TAM_BODY), height=38).pack(padx=28, pady=24, anchor="w")
         ventana.after(100, ventana.lift)
+
+    def actualizar_cotejo(self):
+        from conxml.conciliacion import aviso
+        estado = aviso(self.db_path, self.cliente_actual)
+        self.avisos_fiscales["cotejo"] = sum(estado[1:]) if estado else 0
+        self.actualizar_avisos_fiscales()
 
     def actualizar_avisos_fiscales(self):
         etiquetas = TEXTO_NAV_BREVE if self._ancho_compacto else TEXTO_NAV_COMPLETO
@@ -454,7 +462,7 @@ class ConXmlApp(ctk.CTkFrame):
             text_color=th.SIDEBAR_TEXTO,
             anchor="w",
             corner_radius=th.RADIO_GRUPO,
-            font=(th.FUENTE, th.TAM_BODY),
+            font=(th.FUENTE, th.TAM_H3),
             height=38,
         )
         return boton
@@ -499,18 +507,21 @@ class ConXmlApp(ctk.CTkFrame):
         pantalla = self._pantallas.get(clave)
         if pantalla is not None:
             return pantalla
-        if clave == "cola_sat":
-            from conxml.ui.pantalla_cola import PantallaCola
-            self._pantallas[clave] = PantallaCola(self._contenido, self)
+        if clave == "buzon":
+            from conxml.ui.pantalla_buzon import PantallaBuzon
+            self._pantallas[clave] = PantallaBuzon(self._contenido, self)
             return self._pantallas[clave]
-        if clave in ("expediente", "vencimientos"):
-            from conxml.ui.pantalla_fiscal import PantallaExpediente, PantallaVencimientos
-            clase = PantallaExpediente if clave == "expediente" else PantallaVencimientos
-            self._pantallas[clave] = clase(self._contenido, self)
+        if clave == "vencimientos":
+            from conxml.ui.pantalla_fiscal import PantallaVencimientos
+            self._pantallas[clave] = PantallaVencimientos(self._contenido, self)
             return self._pantallas[clave]
         if clave in TRAMITES:
             from conxml.ui.pantalla_servicios import PantallaServicio
             self._pantallas[clave] = PantallaServicio(self._contenido, self, clave)
+            return self._pantallas[clave]
+        if clave == "cotejo":
+            from conxml.ui.pantalla_conciliacion import PantallaConciliacion
+            self._pantallas[clave] = PantallaConciliacion(self._contenido, self)
             return self._pantallas[clave]
         if clave == "diot":
             from conxml.ui.pantalla_diot import PantallaDiot
@@ -528,6 +539,8 @@ class ConXmlApp(ctk.CTkFrame):
         return pantalla
 
     def navegar(self, clave: str, primero: bool = False) -> None:
+        if clave == "certificados":
+            clave = "vencimientos"
         pantalla_nueva = self._crear_pantalla(clave)
         anterior = self._pantalla_actual
         if anterior is not None and anterior is not pantalla_nueva:
@@ -542,26 +555,29 @@ class ConXmlApp(ctk.CTkFrame):
             boton.configure(
                 fg_color="transparent", text_color=th.SIDEBAR_TEXTO,
                 image=icono(k, th.SIDEBAR_TEXTO),
-                font=(th.FUENTE, th.TAM_BODY),
+                font=(th.FUENTE, th.TAM_H3),
             )
             if k in self._indicadores:
                 self._indicadores[k].configure(fg_color="transparent")
 
         if clave in self._botones:
             self._botones[clave].configure(
-                fg_color=th.SIDEBAR_HOVER, text_color=th.SIDEBAR_TEXTO_ACTIVO,
-                image=icono(clave, th.SIDEBAR_TEXTO_ACTIVO),
-                font=(th.FUENTE, th.TAM_BODY, "bold"),
+                fg_color=th.SIDEBAR_ACTIVO, text_color=th.SIDEBAR_TEXTO_ACTIVO,
+                image=icono(clave, th.SIDEBAR_ACENTO),
+                font=(th.FUENTE, th.TAM_H3, "bold"),
             )
             if clave in self._indicadores:
                 self._indicadores[clave].configure(fg_color=th.SIDEBAR_ACENTO)
 
         for p in self._pantallas.values():
             if p is not None:
+                if p is self._pantalla_actual and hasattr(p, "al_ocultar"):
+                    p.al_ocultar()
                 p.place_forget()
         self._pantalla_actual = pantalla_nueva
         self._pantalla_actual.place(relx=0, rely=0, relwidth=1, relheight=1)
         self._pantalla_actual.tkraise()
+        self.actualizar_cotejo()
         if hasattr(self._pantalla_actual, "al_mostrar"):
             self._pantalla_actual.al_mostrar()
         if hasattr(self._pantalla_actual, "al_alternar_detalles"):
@@ -937,7 +953,13 @@ class ConXmlApp(ctk.CTkFrame):
         self.master.unbind('<Configure>')
         raiz = self.master
         self.destroy()
-        raiz._conxml_app = ConXmlApp(raiz)
+        cliente = estado_local.cargar().get("sesion", {}).get("cliente")
+        if cliente:
+            with Catalogo(Config().db_path) as cat:
+                registro = cat.obtener_cliente(cliente)
+                if not registro or not registro["activo"]:
+                    cliente = None
+        raiz._conxml_app = ConXmlApp(raiz, cliente_actual=cliente)
 
 
 def _seleccionar_al_iniciar(raiz, abrir_programa):

@@ -11,16 +11,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from pathlib import Path
-
-from lxml import etree
 
 from conxml.cfdi.models import Comprobante
-from conxml.cfdi.parser import NSMAP, CFDIParseError, _dec, _fecha
+from conxml.cfdi.parser import NSMAP, _dec, _fecha, _leer_raiz
 
 PAGOS_NS = "http://www.sat.gob.mx/Pagos20"
-
-_PARSER = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
 
 
 @dataclass
@@ -65,14 +60,8 @@ def parse_pagos(comprobante: Comprobante) -> list[Pago]:
 
     Devuelve una lista vacía si el comprobante no trae complemento de pagos.
     """
-    ruta: Path = comprobante.ruta
-    try:
-        tree = etree.parse(str(ruta), parser=_PARSER)
-    except etree.XMLSyntaxError as exc:
-        raise CFDIParseError(ruta, f"no es un XML válido: {exc}") from exc
-
     nsmap = {**NSMAP, "p20": PAGOS_NS}
-    root = tree.getroot()
+    root = _leer_raiz(comprobante.ruta)
     pagos_el = root.xpath("cfdi:Complemento/p20:Pagos/p20:Pago", namespaces=nsmap)
 
     resultados: list[Pago] = []

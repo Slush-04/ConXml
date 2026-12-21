@@ -11,6 +11,7 @@ import customtkinter as ctk
 from conxml import diot
 from conxml.ui import theme as th
 from conxml.ui.iconos import icono
+from conxml.ui.tablas import ajustar_columnas, formato_monto
 from conxml.ui.responsive import escalado_widget
 from conxml.ui.widgets import (
     BarraAdaptable, BotonPrimario, BotonSecundario, Encabezado, Metrica, PanelCard,
@@ -88,7 +89,7 @@ class PantallaDiot(ctk.CTkFrame):
                                   style="Tabla.Treeview", height=4)
         for col, ancho in zip(columnas, (140, 180, 90, 100, 100, 90, 100)):
             self.tabla.heading(col, text=col)
-            self.tabla.column(col, width=ancho, minwidth=ancho, anchor="e" if col in columnas[3:6] else "w")
+            self.tabla.column(col, width=ancho, minwidth=70, anchor="e" if col in columnas[3:6] else "w")
         self.tabla.tag_configure("alterno", background=th.FONDO)
         self.tabla.tag_configure("avisos", foreground=th.AMBAR)
         self.tabla.tag_configure("listo", foreground=th.VERDE)
@@ -164,6 +165,12 @@ class PantallaDiot(ctk.CTkFrame):
             return
         periodo = self.anio.get() + "-" + self.mes.get()
         cliente = self.cliente
+        from conxml.conciliacion import aviso
+        revision = aviso(self.app.db_path, cliente, periodo, direccion="Recibidos")
+        if revision and any(revision[1:]) and not messagebox.askyesno(
+            "Conciliación SAT", f"{periodo} tiene {revision[1]} diferencias y {revision[2]} solicitudes "
+            "pendientes en recibidos. ¿Generar el borrador de todas formas?", parent=self):
+            return
 
         def recibir(resultado):
             if cliente == self.app.cliente_actual == self.cliente:
@@ -189,9 +196,10 @@ class PantallaDiot(ctk.CTkFrame):
             if p.efectos or alerta:
                 etiquetas.append("listo" if p.efectos else "avisos")
             self.tabla.insert("", "end", iid=str(i), tags=etiquetas, values=(
-                p.rfc or p.identificacion, p.nombre, p.operacion or "—", f"{p.entero(12):,}",
-                f"{sum(p.entero(j) for j in range(18, 28)):,}", f"{p.entero(48):,}",
+                p.rfc or p.identificacion, p.nombre, p.operacion or "—", formato_monto(p.entero(12)),
+                formato_monto(sum(p.entero(j) for j in range(18, 28))), formato_monto(p.entero(48)),
                 "Revisado" if p.efectos else ("Con avisos" if alerta else "Pendiente")))
+        ajustar_columnas(self.tabla)
         def suma(indices):
             return sum(p.entero(j) for p in self.datos for j in indices)
         pendientes = sum(not p.efectos for p in self.datos)
@@ -231,7 +239,7 @@ class PantallaDiot(ctk.CTkFrame):
             monto = sum(p.montos.get(campo, 0) for p in self.datos)
             txt = sum(p.entero(campo) for p in self.datos)
             if monto or txt:
-                valores = (f"{campo} · {nombres[campo]}", f"{monto:,.2f}", f"{txt:,}", f"{txt-monto:+,.2f}")
+                valores = (f"{campo} · {nombres[campo]}", formato_monto(monto), formato_monto(txt), formato_monto(txt-monto))
                 for j, valor in enumerate(valores):
                     ctk.CTkLabel(panel, text=valor, wraplength=325 if j == 0 else 0,
                                  justify="left").grid(row=campo, column=j, sticky="e" if j else "w", padx=9)

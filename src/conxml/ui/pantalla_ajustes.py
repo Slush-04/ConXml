@@ -61,7 +61,7 @@ class PantallaAjustes(ctk.CTkFrame):
             command=lambda: estado_local.guardar({'limpiar_al_leer': self.limpiar_al_leer.get()}),
             fg_color=th.PRIMARIO,
             hover_color=th.PRIMARIO_HOVER,
-            border_color=th.BORDE,
+            border_color=th.BORDE_CASILLA,
             text_color=th.TEXTO,
             corner_radius=4,
             font=(th.FUENTE, th.TAM_BODY),

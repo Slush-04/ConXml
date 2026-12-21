@@ -8,6 +8,7 @@ import customtkinter as ctk
 
 from conxml.catalog.db import Catalogo
 from conxml.ui import theme as th
+from conxml.ui.iconos import icono
 from conxml.ui.responsive import escalado_widget
 from conxml.ui.scroll import PaginaDesplazable
 from conxml.ui.widgets import (
@@ -71,8 +72,10 @@ class PantallaResumen(ctk.CTkFrame):
         self._encabezado.pack(fill="x")
         barra = BarraAdaptable(self._contenedor)
         barra.pack(fill="x", pady=(12, 8))
-        self._btn_actualizar = barra.agregar(BotonSecundario(barra, "Actualizar resumen", self.actualizar_metricas))
-        barra.agregar(BotonSecundario(barra, "Cambiar cliente", self.app.cambiar_cliente))
+        self._btn_actualizar = barra.agregar(BotonSecundario(
+            barra, "Actualizar resumen", self.actualizar_metricas, image=icono("actualizar", th.TEXTO, 16)))
+        barra.agregar(BotonSecundario(
+            barra, "Cambiar cliente", self.app.cambiar_cliente, image=icono("clientes", th.TEXTO, 16)))
         self.botones.append(self._btn_actualizar)
         self._actualizado = self._texto(self._contenedor, "Selecciona un cliente para ver su catálogo.")
         self._actualizado.pack(fill="x", pady=(0, 12))
@@ -116,7 +119,9 @@ class PantallaResumen(ctk.CTkFrame):
         return etiqueta
 
     def _seccion(self, titulo, descripcion):
-        self._texto(self._contenedor, titulo, destacado=True).pack(fill="x", pady=(18, 0))
+        encabezado = self._texto(self._contenedor, titulo, destacado=True)
+        encabezado.configure(font=(th.FUENTE, th.TAM_H2, "bold"))
+        encabezado.pack(fill="x", pady=(18, 0))
         self._texto(self._contenedor, descripcion).pack(fill="x", pady=(0, 8))
 
     def _rejilla(self, marco, tarjetas, *, maximo, minimo):
@@ -128,6 +133,13 @@ class PantallaResumen(ctk.CTkFrame):
                 return
             ancho = marco.winfo_width() / escalado_widget(marco)
             columnas = max(1, min(maximo, int(ancho // minimo)))
+            # Medir desde el marco evita que el texto modifique su propio ancho
+            # al redondear los píxeles sobrantes entre columnas uniformes.
+            if ancho > 1:
+                for i, tarjeta in enumerate(tarjetas):
+                    if isinstance(tarjeta, TarjetaAccion):
+                        separacion = 10 if i % columnas < columnas - 1 else 0
+                        tarjeta.ajustar_ancho(int(ancho / columnas) - separacion)
             if columnas == columnas_previas:
                 return
             columnas_previas = columnas
@@ -237,18 +249,29 @@ class PantallaResumen(ctk.CTkFrame):
             self._texto(self._cobertura, linea, destacado=i == 0).pack(fill="x", padx=16, pady=(10 if i == 0 else 2, 12 if i == len(lineas) - 1 else 0))
 
     def _fila_accion(self, titulo, descripcion, accion, destino=None, *, tono="azul", comando=None):
-        tarjeta = Card(self._estado, fondo=th.TONOS[tono][1], border_color=th.TONOS[tono][1])
+        tarjeta = Card(self._estado)
         tarjeta.pack(fill="x", pady=(0, 8))
         self._texto(tarjeta, titulo, destacado=True, color=th.TONOS[tono][0]).pack(fill="x", padx=16, pady=(12, 0))
         self._texto(tarjeta, descripcion).pack(fill="x", padx=16, pady=(2, 8))
         if accion:
-            BotonPrimario(tarjeta, accion, comando or (lambda: self.app.navegar(destino))).pack(anchor="w", padx=16, pady=(0, 12))
+            BotonPrimario(
+                tarjeta, accion, comando or (lambda: self.app.navegar(destino)),
+                image=icono(destino or "clientes", "#FFFFFF", 16),
+            ).pack(anchor="w", padx=16, pady=(0, 12))
 
     def _presentar_estado(self, datos: dict) -> None:
         total, est = datos["total"], datos["estatus"]
         tipos = set(datos.get("tipos", {}))
         destino_revision = "pagos" if tipos == {"P"} else "nomina" if tipos == {"N"} else "admin40"
         hay_pendientes = False
+        from conxml.conciliacion import aviso
+        estado_sat = aviso(self.app.db_path, self.app.cliente_actual)
+        if estado_sat:
+            mes, diferencias, pendientes = estado_sat
+            hay_pendientes = bool(diferencias or pendientes)
+            self._fila_accion(f"Conciliación SAT · {mes}",
+                              f"{diferencias:,} diferencias y {pendientes} solicitudes pendientes en la última revisión.",
+                              "Conciliar SAT", "cotejo", tono="ambar" if hay_pendientes else "azul")
         if not total:
             self._fila_accion("Empieza cargando los XML del cliente", "En Bóveda, elige una carpeta o periodo y pulsa Cargar selección.", "Abrir Bóveda", "boveda")
             hay_pendientes = True

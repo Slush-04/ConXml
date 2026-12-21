@@ -6,7 +6,7 @@
     resumen: {
       title: "Todo bajo control.",
       subtitle: "Una vista clara de los comprobantes de tu cliente.",
-      stats: [["Comprobantes", "128", " CFDI", "En este periodo"], ["Ingresos", "$248,500", ".00", "Emitidos"], ["Egresos", "$86,240", ".00", "Recibidos"]],
+      stats: [["Comprobantes", "128", " CFDI", "80 emitidos · 48 recibidos"], ["Ingresos", "$248,500", ".00", "Emitidos"], ["Egresos", "$86,240", ".00", "Recibidos"]],
       tableTitle: "Comprobantes recientes",
       headers: ["Comprobante", "Tipo", "Estado SAT", "Importe"],
       rows: [["Factura A-1042", "08 ene 2026", "Ingreso", "Vigente", "$18,560.00"], ["Factura A-1041", "07 ene 2026", "Ingreso", "Vigente", "$12,180.00"], ["Factura B-0286", "06 ene 2026", "Egreso", "Sin consultar", "$4,350.00"]]
@@ -47,8 +47,66 @@
 
   const tabs = Array.from(document.querySelectorAll(".demo-tab"));
   const panel = document.querySelector("#demo-panel");
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let panelMotion;
+  reducedMotion.addEventListener("change", () => {
+    if (reducedMotion.matches) panelMotion?.cancel();
+  });
   const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
   const pillClass = (value) => ["Vigente", "Liquidada"].includes(value) ? "pill-green" : value === "Pago parcial" ? "pill-blue" : "pill-neutral";
+
+  const breakdown = panel.querySelector(".breakdown");
+  const search = panel.querySelector("#demo-query");
+  const clearSearch = panel.querySelector(".demo-search button");
+  const results = panel.querySelector(".demo-results");
+  const exportButton = panel.querySelector(".demo-export");
+  const tableBody = panel.querySelector("#demo-table-body");
+  const normalize = (value) => value.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "");
+  let currentView = "resumen";
+
+  function filterRows() {
+    const terms = normalize(search.value.trim()).split(/\s+/);
+    const rows = views[currentView].rows;
+    let matches = 0;
+    rows.forEach((row, index) => {
+      const text = normalize(row.join(" "));
+      const visible = terms.every((term) => text.includes(term));
+      tableBody.rows[index].hidden = !visible;
+      if (visible) matches++;
+    });
+    clearSearch.hidden = !search.value;
+    exportButton.disabled = matches === 0;
+    results.classList.toggle("empty", matches === 0);
+    results.textContent = matches ? `${matches} de ${rows.length} filas visibles` : "Sin resultados. Prueba con otra búsqueda.";
+  }
+
+  function resetSearch() {
+    search.value = "";
+    filterRows();
+    search.focus();
+  }
+  search.addEventListener("input", filterRows);
+  search.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !event.isComposing) resetSearch();
+  });
+  clearSearch.addEventListener("click", resetSearch);
+  panel.querySelector(".demo-search").hidden = false;
+  exportButton.hidden = false;
+  exportButton.addEventListener("click", () => {
+    const { headers, rows } = views[currentView];
+    const visibleRows = rows.filter((_, index) => !tableBody.rows[index].hidden);
+    const columns = [headers[0], "Detalle", ...headers.slice(1)];
+    const csv = [columns, ...visibleRows].map((row) =>
+      row.map((value) => `"${value.replaceAll('"', '""')}"`).join(",")
+    ).join("\r\n");
+    // BOM para que Excel reconozca los acentos en UTF-8.
+    const file = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(file);
+    link.download = `ConXml-ejemplo-${currentView}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  });
 
   function selectView(tab) {
     const key = tab.dataset.view;
@@ -60,13 +118,25 @@
       item.setAttribute("aria-selected", String(active));
       item.tabIndex = active ? 0 : -1;
     });
+    const changed = panel.getAttribute("aria-labelledby") !== tab.id;
     panel.setAttribute("aria-labelledby", tab.id);
     document.querySelector("#demo-title").textContent = view.title;
     document.querySelector("#demo-subtitle").textContent = view.subtitle;
     document.querySelector("#demo-stats").innerHTML = view.stats.map(([label, value, unit, note], index) => `<div><span>${label}</span><strong>${value}<small>${unit}</small></strong><em${index === 1 ? ' class="stat-blue"' : ""}>${note}</em></div>`).join("");
+    if (key === "resumen") document.querySelector("#demo-stats > div").append(breakdown);
     document.querySelector("#demo-table-title").textContent = view.tableTitle;
     document.querySelector("#demo-table-head").innerHTML = `<tr>${view.headers.map((heading, index) => `<th scope="col"${index === 3 ? ' class="amount"' : ""}>${heading}</th>`).join("")}</tr>`;
     document.querySelector("#demo-table-body").innerHTML = view.rows.map(([name, detail, type, status, amount]) => `<tr><td><span class="document-mark">${icon(key === "boveda" ? "folder" : "file")}</span><span>${name}<small>${detail}</small></span></td><td>${type}</td><td><span class="pill ${key === "boveda" ? "pill-blue" : pillClass(status)}">${status}</span></td><td class="amount">${amount}</td></tr>`).join("");
+    currentView = key;
+    search.value = "";
+    filterRows();
+    if (changed && !reducedMotion.matches && typeof panel.animate === "function") {
+      panelMotion?.cancel();
+      panelMotion = panel.animate(
+        [{ opacity: 0.72, transform: "translateY(4px)" }, { opacity: 1, transform: "translateY(0)" }],
+        { duration: 190, easing: "ease-out" }
+      );
+    }
   }
 
   const mobileTabs = window.matchMedia("(max-width: 560px)");
@@ -91,8 +161,19 @@
     });
   });
 
+  document.querySelectorAll("[data-preview-view]").forEach((link) => {
+    link.addEventListener("click", (event) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const tab = tabs.find((item) => item.dataset.view === link.dataset.previewView);
+      if (!tab) return;
+      selectView(tab);
+      document.getElementById("producto")?.focus({ preventScroll: true });
+    });
+  });
+
   const menu = document.querySelector(".menu-toggle");
   const links = document.querySelector(".nav-links");
+  const mobileMenu = window.matchMedia("(max-width: 760px)");
   function closeMenu() {
     menu.setAttribute("aria-expanded", "false");
     menu.setAttribute("aria-label", "Abrir menú");
@@ -104,7 +185,16 @@
     menu.setAttribute("aria-label", open ? "Cerrar menú" : "Abrir menú");
     links.classList.toggle("is-open", open);
   });
-  links.querySelectorAll("a").forEach((link) => link.addEventListener("click", closeMenu));
+  menu.closest(".nav").querySelectorAll("a").forEach((link) => {
+    link.addEventListener("click", () => {
+      closeMenu();
+      if (mobileMenu.matches) {
+        document.getElementById(link.hash.slice(1))?.focus({ preventScroll: true });
+      }
+    });
+  });
+  mobileMenu.addEventListener("change", closeMenu);
+  menu.closest(".site-header").classList.add("has-menu");
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
       closeMenu();
@@ -157,18 +247,96 @@
   });
   if (availablePackages) document.querySelector(".download-note").textContent = "Revisa los requisitos y las instrucciones incluidos con el paquete de tu sistema.";
 
-  // La página permanece visible si JavaScript o el observador no están disponibles.
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  if ("IntersectionObserver" in window && !reducedMotion.matches) {
+  // El simulador opera solo con importes ficticios en pesos enteros.
+  const payment = document.querySelector("#payment");
+  const pesos = new Intl.NumberFormat("es-MX", {
+    style: "currency", currency: "MXN", maximumFractionDigits: 0
+  });
+  function updatePayment() {
+    const amount = payment.valueAsNumber;
+    const total = Number(payment.max);
+    document.querySelector("#paid").value = pesos.format(amount);
+    document.querySelector("#balance").value = pesos.format(total - amount);
+    payment.setAttribute("aria-valuetext", pesos.format(amount));
+  }
+  payment.disabled = false;
+  payment.addEventListener("input", updatePayment);
+  updatePayment();
+
+  const installation = document.querySelector("#instalacion");
+  const steps = [...document.querySelectorAll(".workflow-steps li")];
+  const journey = document.querySelector(".journey");
+  let activeStep = -1;
+  function updateJourney() {
+    const line = window.innerHeight * 0.54;
+    let index = 0;
+    steps.forEach((step, i) => {
+      if (step.getBoundingClientRect().top <= line) index = i;
+    });
+    if (activeStep === index) return;
+    activeStep = index;
+    journey.style.setProperty("--progress", index / (steps.length - 1));
+    steps.forEach((step, i) => {
+      step.classList.toggle("is-current", i === index);
+      journey.children[i].classList.toggle("is-reached", i <= index);
+    });
+  }
+
+  // El encabezado orienta sin modificar el desplazamiento ni mover el foco.
+  const progress = document.querySelector(".reading-progress");
+  const chapters = [...document.querySelectorAll(".nav-links a[href^='#'], .nav-download[href^='#']")]
+    .map((link) => ({ link, section: document.getElementById(link.hash.slice(1)) }))
+    .filter(({ section }) => section);
+  const scroller = document.scrollingElement;
+  if (progress && scroller && chapters.length) {
+    let frame = null;
+    let current = null;
+    const updateReading = () => {
+      frame = null;
+      const max = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+      const readingLine = Math.min(220, Math.max(100, window.innerHeight * 0.25));
+      let chapter = null;
+      for (const item of chapters) {
+        if (item.section.getBoundingClientRect().top > readingLine) break;
+        chapter = item;
+      }
+      if (installation.getBoundingClientRect().top <= readingLine) chapter = null;
+      updateJourney();
+      progress.style.setProperty("--reading-progress", Math.min(1, Math.max(0, scroller.scrollTop / max)));
+      if (chapter !== current) {
+        current?.link.removeAttribute("aria-current");
+        chapter?.link.setAttribute("aria-current", "location");
+        current = chapter;
+      }
+    };
+    const scheduleReading = () => {
+      if (frame === null) frame = window.requestAnimationFrame(updateReading);
+    };
+    progress.hidden = false;
+    window.addEventListener("scroll", scheduleReading, { passive: true });
+    window.addEventListener("resize", scheduleReading);
+    window.addEventListener("load", scheduleReading, { once: true });
+    if ("ResizeObserver" in window) {
+      new ResizeObserver(scheduleReading).observe(document.body);
+    }
+    scheduleReading();
+  }
+
+  // El contenido es visible sin JavaScript. Cada bloque entra una sola vez;
+  // cambiar a movimiento reducido cancela las entradas presentes.
+  if ("IntersectionObserver" in window) {
     const observer = new IntersectionObserver((entries) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          entry.target.classList.add("is-visible");
-          observer.unobserve(entry.target);
-        }
-      });
-    }, { threshold: 0.08 });
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        if (!reducedMotion.matches) entry.target.classList.add("is-visible");
+        observer.unobserve(entry.target);
+      }
+    }, { threshold: 0.12 });
     document.querySelectorAll(".reveal").forEach((element) => observer.observe(element));
-    document.documentElement.classList.add("js-reveal");
+    reducedMotion.addEventListener("change", () => {
+      if (reducedMotion.matches) {
+        document.querySelectorAll(".reveal.is-visible").forEach((element) => element.classList.remove("is-visible"));
+      }
+    });
   }
 })();

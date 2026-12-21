@@ -72,10 +72,11 @@ Las etiquetas de duración están en `index.html`, dentro de los elementos `data
 - `styles.css`: diseño adaptable a escritorio, tablet y móvil.
 - `app.js`: vista ilustrativa, navegación móvil y activación de descargas.
 - `config.js`: versión del proyecto y enlaces de los paquetes.
+- `assets/manrope.woff2` es la fuente variable local de Manrope (Fontsource, subconjunto latino). Su licencia SIL OFL 1.1 está al final de `styles.css`.
 - `assets/logo-conxml.png`: copia del logo del proyecto.
 - `assets/videos/`: videos MP4 y sus portadas JPG para la sección de presentación.
 
-La vista del producto usa datos ficticios y se identifica como ilustrativa. Las pestañas funcionan con ratón, pantalla táctil y teclado. Las preguntas frecuentes se abren sin JavaScript. El diseño respeta la preferencia de movimiento reducido. No se usan fuentes, analíticas ni bibliotecas externas.
+La vista del producto usa datos ficticios y se identifica como ilustrativa. Las pestañas funcionan con ratón, pantalla táctil y teclado. La búsqueda filtra las filas de la pestaña activa por texto, estado o importe. El botón CSV exporta las filas visibles con codificación UTF-8 para Excel. El simulador de abonos calcula el saldo de una factura ficticia y no guarda datos. Las preguntas frecuentes se abren sin JavaScript. El diseño respeta la preferencia de movimiento reducido. No se usan fuentes, analíticas ni bibliotecas externas.
 
 ## Publicación en GitHub Pages
 

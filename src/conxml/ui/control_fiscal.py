@@ -64,10 +64,10 @@ class ControlFiscal:
         self._notificar()
 
     def _notificar(self):
-        self.app.avisos_fiscales["expediente"] = sum(
+        self.pendientes_clasificacion = sum(
             r.estado == "Pendiente" for r in self.resultados.values())
         self.app.actualizar_avisos_fiscales()
-        if self.app._clave_pantalla in ("expediente", "vencimientos"):
+        if self.app._clave_pantalla == "vencimientos":
             self.app._pantalla_actual.refrescar()
 
     def examinar(self, forzar=False):

@@ -1,6 +1,7 @@
 """Componentes reutilizables de la interfaz ConXml sobre CustomTkinter (Fluent Empresarial)."""
 from __future__ import annotations
 
+from time import monotonic
 import tkinter as tk
 import customtkinter as ctk
 
@@ -58,7 +59,62 @@ Card = PanelCard
 PanelVidrio = PanelCard
 
 
-class BotonPrimario(ctk.CTkButton):
+class _BotonAccion(ctk.CTkButton):
+    """Transición breve de color. CTk conserva el clic, el comando y el tamaño."""
+
+    def __init__(self, parent, *, fg_color, fondo_inactivo, **kwargs):
+        self._reposo = fg_color
+        self._inactivo = fondo_inactivo
+        self._transicion = None
+        fondo = fondo_inactivo if kwargs.get("state") == tk.DISABLED else fg_color
+        super().__init__(parent, fg_color=fondo, hover=False, **kwargs)
+        # Escuchar al marco evita reiniciar el efecto al cruzar el icono y el texto.
+        tk.Misc.bind(self, "<Enter>", lambda _: self._animar(self.cget("hover_color")), add="+")
+        tk.Misc.bind(self, "<Leave>", lambda _: self._animar(self._reposo), add="+")
+        self.bind("<Button-1>", self._pulsar, add="+")
+
+    def _cancelar(self):
+        if self._transicion is not None:
+            self.after_cancel(self._transicion)
+            self._transicion = None
+
+    def _pulsar(self, _evento):
+        if self.cget("state") == tk.NORMAL:
+            self._cancelar()
+            super().configure(fg_color=self._reposo)
+            self._animar(self.cget("hover_color"))
+
+    def _animar(self, destino):
+        self._cancelar()
+        origen = self.cget("fg_color")
+        if origen == destino or self.cget("state") == tk.DISABLED:
+            return
+        canales = tuple(zip(self.winfo_rgb(origen), self.winfo_rgb(destino)))
+        inicio = monotonic()
+
+        def pintar():
+            self._transicion = None
+            t = min(1.0, (monotonic() - inicio) / 0.11)
+            avance = 1 - (1 - t) ** 2
+            color = "#" + "".join(f"{round((a + (b - a) * avance) / 257):02x}" for a, b in canales)
+            self.configure(fg_color=destino if t == 1 else color)
+            if t < 1:
+                self._transicion = self.after(16, pintar)
+
+        self._transicion = self.after(16, pintar)
+
+    def configure(self, require_redraw=False, **kwargs):
+        if "state" in kwargs:
+            self._cancelar()
+            kwargs["fg_color"] = self._inactivo if kwargs["state"] == tk.DISABLED else self._reposo
+        super().configure(require_redraw=require_redraw, **kwargs)
+
+    def destroy(self):
+        self._cancelar()
+        super().destroy()
+
+
+class BotonPrimario(_BotonAccion):
     """Botón primario sólido estilo Fluent."""
 
     def __init__(
@@ -72,11 +128,13 @@ class BotonPrimario(ctk.CTkButton):
             parent,
             text=texto,
             command=comando,
-            fg_color=th.PRIMARIO,
-            hover_color=th.PRIMARIO_HOVER,
+            fg_color=th.ACCION,
+            fondo_inactivo=th.ACCION_DISABLED,
+            hover_color=th.ACCION_HOVER,
+            text_color_disabled="#FFFFFF",
             text_color="#FFFFFF",
             border_width=0,
-            height=34,
+            height=th.ALTO_CONTROL,
             width=130,
             corner_radius=th.RADIO_BOTON,
             font=(th.FUENTE, th.TAM_BODY, "bold"),
@@ -84,7 +142,7 @@ class BotonPrimario(ctk.CTkButton):
         )
 
 
-class BotonSecundario(ctk.CTkButton):
+class BotonSecundario(_BotonAccion):
     """Botón secundario outline estilo Fluent."""
 
     def __init__(
@@ -99,14 +157,17 @@ class BotonSecundario(ctk.CTkButton):
             text=texto,
             command=comando,
             fg_color=th.FONDO_TARJETA,
-            hover_color=th.PRIMARIO_FONDO,
+            fondo_inactivo=th.FONDO_ENTRADA,
+            text_color_disabled=th.TEXTO_DISABLED,
+            hover_color=th.SECUNDARIO_HOVER,
             text_color=th.TEXTO,
             border_width=1,
-            border_color=th.BORDE,
-            height=32,
+            border_color=th.BORDE_CONTROL,
+            height=th.ALTO_CONTROL,
             width=112,
             corner_radius=th.RADIO_BOTON,
-            font=(th.FUENTE, th.TAM_NOTA),
+            # Conservar el ancho de las acciones en las barras que reparten por filas.
+            font=(th.FUENTE, th.TAM_NOTA if isinstance(parent, BarraAdaptable) else th.TAM_BODY),
             **kwargs,
         )
 
@@ -181,34 +242,35 @@ class Insignia(ctk.CTkLabel):
 
 
 class Metrica(PanelCard):
-    """Métrica KPI limpia sin place() ni imágenes decorativas de fondo."""
+    """Indicador con etiqueta adaptable y marca de estado."""
 
     def __init__(self, parent: ctk.CTkFrame, etiqueta: str, valor: str, tono: str = "azul") -> None:
         super().__init__(parent, height=72)
         color, _fondo = th.TONOS[tono]
 
-        # Barra lateral de color de acento
-        self.barra = ctk.CTkFrame(self, fg_color=color, width=3, height=10, corner_radius=0)
-        self.barra.place(x=16, y=16)
+        # Centrar la marca con la etiqueta, también en las tarjetas de conciliación.
+        self.barra = ctk.CTkFrame(self, fg_color=color, width=8, height=8, corner_radius=4)
+        self.barra.place(x=10, y=26, anchor="w")
 
         # Contenido
         self.contenido = ctk.CTkFrame(self, fg_color="transparent")
-        self.contenido.pack(fill="both", expand=True, padx=(26, 16), pady=12)
+        self.contenido.pack(fill="both", expand=True, padx=(24, 8), pady=12)
 
         self.lbl_etiqueta = ctk.CTkLabel(
             self.contenido,
             text=etiqueta,
             text_color=th.TEXTO_SECUNDARIO,
-            font=(th.FUENTE, th.TAM_NOTA),
-            anchor="w",
+            font=(th.FUENTE, th.TAM_BODY),
+            anchor="w", justify="left",
         )
         self.lbl_etiqueta.pack(anchor="w", fill="x")
+        texto_adaptable(self.lbl_etiqueta, self.contenido, margen=0)
 
         self.lbl_valor = ctk.CTkLabel(
             self.contenido,
             text=valor,
             text_color=th.TEXTO,
-            font=(th.FUENTE, th.TAM_H1, "bold"),
+            font=(th.FUENTE, th.TAM_H1, "bold" if tono == "azul" else "normal"),
             anchor="w",
         )
         self.lbl_valor.pack(anchor="w", fill="x", pady=(2, 0))
@@ -265,9 +327,14 @@ class TarjetaAccion(PanelCard):
         self._boton = BotonSecundario(self.contenedor, "Abrir →", comando)
         self._boton.grid(row=2, column=0, sticky="w", pady=(12, 0))
 
-        texto_adaptable(self.lbl_desc, self, margen=32)
-        texto_adaptable(self.lbl_titulo, self, margen=84)
         self._vincular_events(self)
+
+    def ajustar_ancho(self, ancho: int) -> None:
+        """Calcula los saltos de línea a partir del espacio asignado por la rejilla."""
+        for etiqueta, margen in ((self.lbl_desc, 32), (self.lbl_titulo, 84)):
+            limite = max(80, ancho - margen)
+            if etiqueta.cget("wraplength") != limite:
+                etiqueta.configure(wraplength=limite)
 
     def _vincular_events(self, widget) -> None:
         if widget is self._boton:
@@ -369,8 +436,8 @@ class FilaArchivo(ctk.CTkFrame):
             placeholder_text=placeholder_text,
             corner_radius=th.RADIO_CAMPO,
             border_width=1,
-            border_color=th.BORDE,
-            fg_color=th.FONDO_ENTRADA,
+            border_color=th.BORDE_CONTROL,
+            fg_color=th.FONDO_TARJETA,
             text_color=th.TEXTO,
             font=(th.FUENTE, th.TAM_BODY),
         )
@@ -503,6 +570,13 @@ class BarraAdaptable(ctk.CTkFrame):
         self._programar_reparto()
         return widget
 
+    def visible(self, widget, mostrar):
+        widget._oculto_barra = not mostrar
+        if not mostrar:
+            widget.place_forget()
+        self._distribucion = None
+        self._programar_reparto()
+
     def _programar_reparto(self, event=None):
         if self._reparto_pendiente is None:
             self._reparto_pendiente = self.after_idle(self._repartir)
@@ -526,7 +600,8 @@ class BarraAdaptable(ctk.CTkFrame):
             return
         x, y, alto_fila = 0, 0, 0
         posiciones = []
-        for widget in self._elementos:
+        visibles = [w for w in self._elementos if not getattr(w, "_oculto_barra", False)]
+        for widget in visibles:
             ancho_item = widget.winfo_reqwidth() / escala
             alto_item = widget.winfo_reqheight() / escala
             if x and x + ancho_item > ancho:
@@ -539,19 +614,19 @@ class BarraAdaptable(ctk.CTkFrame):
         if distribucion == self._distribucion:
             return
         self._distribucion = distribucion
-        for widget, (x, y) in zip(self._elementos, posiciones):
+        for widget, (x, y) in zip(visibles, posiciones):
             # CTk.place aplica el factor DPI; el alias heredado de Tk
             # place_configure interpreta estas coordenadas como píxeles.
             widget.place(x=x, y=y)
         self.configure(height=alto)
 
 
-def texto_adaptable(etiqueta, contenedor, margen=32):
+def texto_adaptable(etiqueta, contenedor, margen=32, *, minimo=80):
     """Ajusta descripciones y rutas largas al ancho lógico de su panel."""
     pendiente = None
     def ajustar(event=None):
         if (event is None or event.widget is contenedor) and contenedor.winfo_viewable() and etiqueta.winfo_exists():
-            ancho = max(80, int(contenedor.winfo_width() / resp.escalado_widget(contenedor)) - margen)
+            ancho = max(minimo, int(contenedor.winfo_width() / resp.escalado_widget(contenedor)) - margen)
             if etiqueta.cget("wraplength") != ancho:
                 etiqueta.configure(wraplength=ancho)
     enlaces = [(evento, tk.Misc.bind(contenedor, evento, ajustar, add="+"))

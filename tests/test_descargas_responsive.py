@@ -52,3 +52,27 @@ def test_acciones_firma_caben_en_panel_estrecho():
             assert boton.winfo_y() + boton.winfo_height() <= acciones.winfo_height() + 1
     finally:
         raiz.destroy()
+
+
+def test_calendario_cambia_anio_y_mes_sin_confirmar_fecha():
+    import tkinter as tk
+    import customtkinter as ctk
+    from conxml.ui.selector_fecha import SelectorFecha
+
+    try:
+        raiz = ctk.CTk()
+    except tk.TclError:
+        pytest.skip("No hay pantalla disponible")
+    try:
+        campo = SelectorFecha(raiz, anio_completo=True)
+        campo.pack()
+        campo.set("15/11/2026")
+        campo._abrir_calendario()
+        campo._lbl_mes.invoke()
+        campo._btn_mes_anterior.invoke()
+        assert campo._lbl_mes.cget("text") == "2025"
+        campo._marco_meses.grid_slaves(row=2, column=2)[0].invoke()
+        assert campo._lbl_mes.cget("text") == "Septiembre 2025"
+        assert campo.get() == "15/11/2026"
+    finally:
+        raiz.destroy()

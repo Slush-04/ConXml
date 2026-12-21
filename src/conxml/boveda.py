@@ -164,7 +164,7 @@ def copiar_xmls(
     config: Config,
     cliente: str,
     cliente_rfc: str = "",
-    *, _migrar=False, cliente_actual=None,
+    *, _migrar=False, cliente_actual=None, deduplicar_uuid=False,
 ) -> ResultadoBoveda:
     """Copia recursivamente XML válidos en ``Nombre_RFC/año/dirección/mes``."""
     origen = Path(origen)
@@ -178,12 +178,29 @@ def copiar_xmls(
     db = config.db_path
     with (closing(sqlite3.connect(db)) if db.is_file() else nullcontext()) as conexion:
         return copiar_seleccion(archivos, config, cliente, cliente_rfc, conexion,
-                                migrar=_migrar, cliente_actual=cliente_actual)
+                                migrar=_migrar, cliente_actual=cliente_actual, deduplicar_uuid=deduplicar_uuid)
 
 
-def copiar_seleccion(archivos, config, cliente, cliente_rfc, conexion, *, migrar=False, cliente_actual=None):
+def _indice_uuid(carpeta):
+    indice = {}
+    for ruta in carpeta.iterdir():
+        if ruta.suffix.lower() != ".xml" or ruta.is_symlink() or not ruta.is_file():
+            continue
+        try:
+            uuid = parse_comprobante(ruta).uuid
+        except CFDIParseError:
+            continue
+        if uuid:
+            indice[uuid.upper()] = ruta
+    return indice
+
+
+def copiar_seleccion(archivos, config, cliente, cliente_rfc, conexion, *, migrar=False,
+                     cliente_actual=None, deduplicar_uuid=False):
     resultado = ResultadoBoveda()
     raiz = None
+    indices = {}
+    incluidos = set()
 
     def verificar(comprobante):
         if cliente_actual and cliente_actual() != cliente:
@@ -209,6 +226,25 @@ def copiar_seleccion(archivos, config, cliente, cliente_rfc, conexion, *, migrar
             marca = raiz / ".conxml-cliente"
             if marca.is_symlink() or marca.read_text("utf-8") != cliente:
                 raise PendienteRevision("cambió el dueño de la Bóveda")
+            if deduplicar_uuid:
+                if destino not in indices:
+                    indices[destino] = _indice_uuid(destino)
+                uuid = comprobante.uuid.upper()
+                previo = indices[destino].get(uuid)
+                if previo is not None:
+                    if previo.is_symlink():
+                        raise PendienteRevision("enlace simbólico")
+                    anterior = parse_comprobante(previo)
+                    if (anterior.uuid.upper() != uuid or verificar(anterior) != direccion
+                            or anterior.emisor_rfc != comprobante.emisor_rfc
+                            or anterior.receptor_rfc != comprobante.receptor_rfc
+                            or anterior.total != comprobante.total):
+                        raise PendienteRevision("datos incompatibles para el mismo UUID")
+                    resultado.omitidos += 1
+                    if previo not in incluidos:
+                        resultado.archivos.append(previo)
+                        incluidos.add(previo)
+                    continue
             if salida.exists():
                 if salida.is_symlink() or salida.read_bytes() != contenido:
                     raise PendienteRevision("conflicto de archivos")
@@ -218,6 +254,9 @@ def copiar_seleccion(archivos, config, cliente, cliente_rfc, conexion, *, migrar
                     stream.write(contenido)
                 resultado.copiados += 1
             resultado.archivos.append(salida)
+            if deduplicar_uuid:
+                indices[destino][uuid] = salida
+                incluidos.add(salida)
             if migrar and archivo.read_bytes() == contenido and salida.read_bytes() == contenido:
                 verificar(comprobante)
                 archivo.unlink()

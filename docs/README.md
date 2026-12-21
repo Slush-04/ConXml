@@ -3,6 +3,7 @@
 | Tema | Documento |
 | --- | --- |
 | Uso del programa y CLI | [Uso](uso.md) |
+| Buzón Tributario | [Operación y diseño](buzon-tributario.md) · [Checklist de integración](buzon-checklist.md) |
 | Bóveda, columnas y descargas periódicas | [Configuraciones](configuraciones/README.md) |
 | PDF y respaldo de datos | [PDF y respaldos](pdf-y-respaldos.md) |
 | Introducción al iniciar | [Introducción](introduccion.md) |

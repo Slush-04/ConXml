@@ -1,4 +1,4 @@
-"""Prueba local de posesión de la e.firma para los dos trámites de consulta."""
+"""Prueba local de posesión de la e.firma para trámites de consulta."""
 from base64 import b64decode, b64encode
 from datetime import datetime, timezone
 import re
@@ -14,6 +14,7 @@ from conxml.sat.descarga_masiva import _rfc_certificado
 
 
 ACCESOS = {
+    "buzon": ("login.siat.sat.gob.mx", "/nidp/idff/sso"),
     "opinion": ("loginda.siat.sat.gob.mx", "/nidp/app/login"),
     "constancia": ("login.siat.sat.gob.mx", "/nidp/idff/sso"),
 }
@@ -171,7 +172,7 @@ def iniciar(pagina, servicio, rfc, fiel, cancelar, es_sat, paso):
     if not desafio or not origen_valido(desafio["destino"], servicio):
         raise AccesoFallido("El SAT requiere revisión manual del acceso. Usa Acceso asistido.")
     # Conservar el campo original sin escribir, eliminar ni resolver verificaciones.
-    desafio["vacio_csf"] = servicio == "constancia" and desafio.get("oculto") is True
+    desafio["vacio_csf"] = servicio in ("constancia", "buzon") and desafio.get("oculto") is True
     if (desafio["vacio_csf"] and pagina.locator(_CONTROL_ACTIVO).count()
             or _incluye_verificacion(desafio["campos"], desafio["vacio_csf"])):
         raise VerificacionManual(_ACCESO_ASISTIDO)
@@ -243,7 +244,7 @@ def iniciar(pagina, servicio, rfc, fiel, cancelar, es_sat, paso):
     # El filtro sigue denegando todo salvo el POST verificado.
     if not contexto.conxml_sin_red:
         contexto.set_offline(False)
-    if servicio == "constancia" and pagina.locator(_CONTROL_ACTIVO).count():
+    if servicio in ("constancia", "buzon") and pagina.locator(_CONTROL_ACTIVO).count():
         raise AccesoFallido(_ACCESO_ASISTIDO)
     listo = True
     boton = pagina.locator("button:visible,a:visible").filter(has_text=re.compile(r"^\s*Enviar\s*$", re.I))

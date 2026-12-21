@@ -1,0 +1,402 @@
+"""Conciliación mensual por titular, RFC, sentido y UUID. Sin acceso de red."""
+import csv
+import io
+import json
+import re
+import sqlite3
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from zipfile import ZipFile, BadZipFile
+
+from conxml.catalog.db import Catalogo
+from conxml.cfdi.parser import parse_comprobante, CFDIParseError
+from conxml.directorios import carpeta_cliente
+from conxml.pertenencia import direccion_comprobante, rfc_actual
+
+SENTIDOS = ("Emitidos", "Recibidos")
+FALTAN = {"XML faltante", "XML dañado"}
+OK = {"Conciliado", "Cancelado"}
+UUID = re.compile(r"[A-F0-9]{8}-(?:[A-F0-9]{4}-){3}[A-F0-9]{12}")
+LIMITE = 256 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class Periodo:
+    cliente: str
+    rfc: str
+    mes: str
+    direccion: str
+
+    def __post_init__(self):
+        if self.direccion not in SENTIDOS or not re.fullmatch(r"[0-9]{4}-[0-9]{2}", self.mes):
+            raise ValueError("Selecciona un mes y una dirección.")
+        date.fromisoformat(self.mes + "-01")
+
+    @property
+    def llave(self):
+        return self.cliente, self.rfc, self.mes, self.direccion
+
+    def carpeta(self, config):
+        raiz = carpeta_cliente(config, self.cliente, self.rfc)
+        for nombre in ("Conciliación SAT", self.mes[:4], self.mes[5:], self.direccion):
+            raiz = raiz / nombre
+            if raiz.is_symlink():
+                raise ValueError("La carpeta de conciliación no admite enlaces.")
+            raiz.mkdir(mode=0o700, exist_ok=True)
+        return raiz
+
+
+def leer_archivos(rutas, extensiones):
+    """Solo archivos locales elegidos, con un límite conjunto antes de leerlos."""
+    restante = LIMITE
+    for ruta in map(Path, rutas):
+        extension = ruta.suffix.casefold()
+        if extension not in extensiones or ruta.is_symlink() or not ruta.is_file():
+            raise ValueError("Selecciona archivos locales del formato indicado, sin enlaces.")
+        with ruta.open("rb") as entrada:
+            datos = entrada.read(restante + 1)
+        if not datos or len(datos) > restante:
+            raise ValueError("Archivo vacío o selección excesiva. Divide el lote.")
+        restante -= len(datos)
+        yield extension, datos
+
+
+def contenido(datos, extension):
+    if len(datos) > LIMITE:
+        raise ValueError("Paquete demasiado grande. Divide la consulta.")
+    if extension == ".txt" and not datos.startswith(b"PK"):
+        yield datos
+        return
+    try:
+        with ZipFile(io.BytesIO(datos)) as z:
+            archivos = [i for i in z.infolist() if not i.is_dir()]
+            if (not archivos or sum(i.file_size for i in archivos) > LIMITE
+                    or any(not i.filename.lower().endswith(extension) for i in archivos)):
+                raise ValueError("Paquete vacío, excesivo o con formato inesperado.")
+            for i in archivos:
+                yield z.read(i)
+    except BadZipFile as exc:
+        raise ValueError("El paquete ZIP está dañado.") from exc
+
+
+def metadatos(paquetes, periodo):
+    registros = {}
+    restante = LIMITE
+    for paquete in paquetes:
+        for datos in contenido(paquete, ".txt"):
+            restante -= len(datos)
+            if restante < 0:
+                raise ValueError("Los metadatos descomprimidos superan el límite del lote.")
+            try:
+                texto = datos.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                texto = datos.decode("cp1252")
+            lector = csv.reader(io.StringIO(texto), delimiter="~", quoting=csv.QUOTE_NONE)
+            cab = [c.strip().lower() for c in next(lector, [])]
+            requeridos = {"uuid", "rfcemisor", "rfcreceptor", "fechaemision", "monto",
+                          "efectocomprobante", "estatus"}
+            if not requeridos.issubset(cab) or len(set(cab)) != len(cab):
+                raise ValueError("Se requiere el TXT de metadatos del SAT delimitado por ~.")
+            for numero, campos in enumerate(lector, 2):
+                if not campos:
+                    continue
+                try:
+                    if len(campos) != len(cab):
+                        raise ValueError
+                    row = dict(zip(cab, (c.strip() for c in campos)))
+                    uuid = row["uuid"].upper()
+                    em, rec = row["rfcemisor"].upper(), row["rfcreceptor"].upper()
+                    fecha = datetime.fromisoformat(row["fechaemision"]).isoformat()
+                    tipo = row["efectocomprobante"].upper()
+                    monto = Decimal(row["monto"])
+                    if (not UUID.fullmatch(uuid) or tipo not in ("I", "E", "N", "P", "T")
+                            or not monto.is_finite() or not 0 <= monto < Decimal("1e24")
+                            or not fecha.startswith(periodo.mes)
+                            or direccion_comprobante(em, periodo.rfc, rec) != periodo.direccion):
+                        raise ValueError
+                    estado = {"1": "Vigente", "0": "Cancelado", "vigente": "Vigente",
+                              "cancelado": "Cancelado"}[row["estatus"].lower()]
+                    registro = dict(emisor=em, receptor=rec, nombre_emisor=row.get("nombreemisor", ""),
+                                    nombre_receptor=row.get("nombrereceptor", ""), fecha=fecha, tipo=tipo,
+                                    sat=estado, monto=str(monto), baja=row.get("fechacancelacion", ""),
+                                    moneda=row.get("moneda", "").upper())
+                    if uuid in registros and registro != registros[uuid]:
+                        raise ValueError
+                    registros[uuid] = registro
+                except (ValueError, InvalidOperation, KeyError) as exc:
+                    raise ValueError(f"Fila {numero} inválida, duplicada con diferencias o ajena al periodo y RFC.") from exc
+    return registros
+
+
+CLAVE = "cliente=? AND rfc=? AND periodo=? AND direccion=?"
+
+
+def finalizar(db, periodo, pedido, cantidad):
+    db.execute("""INSERT OR IGNORE INTO cotejo_finalizado
+        SELECT cliente,rfc,periodo,direccion,tipo,solicitud,fecha,?
+        FROM cotejo_pedido WHERE """ + CLAVE + " AND solicitud=?", (cantidad,*periodo.llave,pedido))
+    db.execute("DELETE FROM cotejo_pedido WHERE "+CLAVE+" AND solicitud=?", (*periodo.llave,pedido))
+
+
+def solicitudes(ruta, cliente):
+    if not cliente:
+        return []
+    with Catalogo(ruta) as cat:
+        try:
+            rfc = rfc_actual(cat.conn, cliente)
+        except ValueError:
+            return []
+        return cat.conn.execute("""SELECT periodo,direccion,tipo,solicitud,estado,fecha,NULL
+            FROM cotejo_pedido WHERE cliente=? AND rfc=? UNION ALL
+            SELECT periodo,direccion,tipo,solicitud,estado,fecha,NULL
+            FROM cotejo_rechazo WHERE cliente=? AND rfc=? UNION ALL
+            SELECT periodo,direccion,tipo,solicitud,'Completada',fecha,cantidad
+            FROM cotejo_finalizado WHERE cliente=? AND rfc=? ORDER BY 6 DESC""",
+            (cliente,rfc,cliente,rfc,cliente,rfc)).fetchall()
+
+
+def guardar_fuente(config, periodo, paquetes, *, pedido=None, cantidad=None):
+    with Catalogo(config.db_path) as cat:
+        rfc_actual(cat.conn, periodo.cliente, periodo.rfc)
+    paquetes = list(paquetes)
+    if not paquetes and cantidad != 0:
+        raise ValueError("Faltan paquetes.")
+    datos = metadatos(paquetes, periodo)
+    if cantidad is not None and cantidad != len(datos):
+        raise ValueError("El conteo SAT no coincide. Se conserva la conciliación previa.")
+    origen = "SAT" if pedido else "Importación local"
+    fecha = datetime.now()
+    destino = periodo.carpeta(config)
+    for i, paquete in enumerate(paquetes):
+        ext = "zip" if paquete.startswith(b"PK") else "txt"
+        ruta = destino / f"Metadatos_{fecha:%Y%m%d_%H%M%S_%f}_{i}.{ext}"
+        with ruta.open("xb") as salida:
+            salida.write(paquete)
+    with Catalogo(config.db_path) as cat, cat.conn as db:
+        rfc_actual(db, periodo.cliente, periodo.rfc)
+        solicitud = db.execute("SELECT fecha FROM cotejo_pedido WHERE " + CLAVE + " AND solicitud=?",
+                               (*periodo.llave, pedido)).fetchone()
+        completo = bool(pedido) and cantidad is not None and bool(solicitud) and solicitud[0][:7] > periodo.mes
+        db.execute("INSERT OR REPLACE INTO cotejo_sat VALUES (?,?,?,?,?,?,?,?)",
+                   (*periodo.llave, origen, fecha.isoformat(timespec="seconds"),
+                    int(completo), json.dumps(datos, ensure_ascii=False)))
+        db.execute("DELETE FROM cotejo_resultado WHERE " + CLAVE, periodo.llave)
+        if pedido:
+            finalizar(db, periodo, pedido, len(datos))
+
+
+def _archivo(fila):
+    if not fila["ruta"]:
+        return "XML faltante"
+    ruta = Path(fila["ruta"])
+    try:
+        if ruta.is_symlink() or not ruta.is_file():
+            return "XML faltante"
+        c = parse_comprobante(ruta)
+        if ((c.uuid or "").upper() != fila["uuid"].upper() or c.emisor_rfc != fila["emisor_rfc"]
+                or c.receptor_rfc != fila["receptor_rfc"] or c.total != Decimal(fila["total"])
+                or c.tipo_comprobante != fila["tipo_comprobante"] or c.moneda != fila["moneda"]
+                or c.fecha.isoformat() != fila["fecha"]):
+            return "XML dañado"
+    except (CFDIParseError, ValueError, OSError, TypeError, InvalidOperation):
+        return "XML dañado"
+    return ""
+
+
+def comparar(config, periodo, *, registrar=True, recuperados=()):
+    with Catalogo(config.db_path) as cat, cat.conn as db:
+        db.row_factory = sqlite3.Row
+        rfc_actual(db, periodo.cliente, periodo.rfc)
+        fuente = db.execute("SELECT * FROM cotejo_sat WHERE " + CLAVE, periodo.llave).fetchone()
+        sat = json.loads(fuente["datos"]) if fuente else {}
+        campo = "emisor_rfc" if periodo.direccion == "Emitidos" else "receptor_rfc"
+        locales = {r["uuid"].upper(): r for r in db.execute(f"""SELECT c.* FROM comprobantes c
+            JOIN comprobantes_clientes a ON a.uuid=c.uuid WHERE a.cliente=? AND c.{campo}=?
+            AND c.fecha LIKE ?""", (periodo.cliente, periodo.rfc, periodo.mes + "-%"))}
+        anteriores = {r[0] for r in db.execute(
+            "SELECT uuid FROM cotejo_recuperado WHERE " + CLAVE, periodo.llave)}
+        estados = {r["uuid"]: r for r in db.execute(
+            "SELECT * FROM cotejo_validacion WHERE cliente=? AND rfc=?", periodo.llave[:2])}
+        filas = []
+        for uuid in sorted(sat.keys() | locales.keys()):
+            m = sat.get(uuid, {})
+            local = locales.get(uuid)
+            l = dict(local) if local else {}
+            if l and uuid in estados and estados[uuid]["fecha"] >= (l["estatus_fecha"] or ""):
+                l["estatus"] = estados[uuid]["estado"]
+            problema = _archivo(l) if l else "XML faltante"
+            if not m:
+                estado = problema or ("Solo local" if fuente else "Sin validar")
+            elif problema:
+                estado = problema
+            elif (m["emisor"] != l["emisor_rfc"] or m["receptor"] != l["receptor_rfc"]
+                  or m["tipo"] != l["tipo_comprobante"] or m["fecha"] != l["fecha"]
+                  or Decimal(m["monto"]) != Decimal(l["total"])
+                  or (m["moneda"] and m["moneda"] != l["moneda"])):
+                estado = "Datos diferentes"
+            elif l["estatus"] and l["estatus"] != m["sat"]:
+                estado = "Estatus diferente"
+            else:
+                estado = "Cancelado" if m["sat"] == "Cancelado" else "Conciliado"
+            filas.append(dict(uuid=uuid, estado=estado, direccion=periodo.direccion,
+                fecha=m.get("fecha", l.get("fecha")), emisor=m.get("emisor", l.get("emisor_rfc")),
+                receptor=m.get("receptor", l.get("receptor_rfc")), tipo=m.get("tipo", l.get("tipo_comprobante")),
+                emisor_nombre=m.get("nombre_emisor", l.get("emisor_nombre")),
+                receptor_nombre=m.get("nombre_receptor", l.get("receptor_nombre")),
+                serie=l.get("serie"), folio=l.get("folio"), sat=m.get("sat"), local=l.get("estatus"),
+                monto=m.get("monto"), total=l.get("total"), moneda=m.get("moneda") or l.get("moneda") or "Sin identificar",
+                moneda_sat=m.get("moneda"), moneda_local=l.get("moneda"), baja=m.get("baja"), ruta=l.get("ruta"),
+                recuperado=(uuid in recuperados or uuid in anteriores) and bool(l) and not problema))
+        pendientes = db.execute("SELECT tipo,estado FROM cotejo_pedido WHERE " + CLAVE, periodo.llave).fetchall()
+        dif = sum(f["estado"] not in OK for f in filas)
+        faltan = sum(f["estado"] in FALTAN and bool(f["sat"]) for f in filas)
+        cancelados = sum(f["sat"] == "Cancelado" for f in filas)
+        origen = fuente["origen"] if fuente else "Sin metadatos"
+        cierre = ("Pendiente SAT" if pendientes else "Sin conciliar" if not fuente else
+                  "Diferencias" if dif else "Cobertura sin confirmar" if not fuente["completo"] else
+                  "En curso" if periodo.mes >= date.today().isoformat()[:7] or fuente["fecha"][:7] <= periodo.mes
+                  else "Conciliado")
+        if registrar:
+            db.execute("BEGIN IMMEDIATE")
+            rfc_actual(db, periodo.cliente, periodo.rfc)
+            nuevos = [f["uuid"] for f in filas if f["recuperado"] and f["uuid"] in recuperados]
+            db.executemany("INSERT OR IGNORE INTO cotejo_recuperado VALUES (?,?,?,?,?)",
+                           ((*periodo.llave, uuid) for uuid in nuevos))
+            db.execute("DELETE FROM cotejo_resultado WHERE " + CLAVE, periodo.llave)
+            db.executemany("INSERT INTO cotejo_resultado VALUES (?,?,?,?,?,?,?)",
+                           ((*periodo.llave, f["uuid"], f["estado"], f["tipo"]) for f in filas))
+            db.execute("""INSERT INTO cotejo_historial(cliente,rfc,periodo,direccion,fecha,origen,total,
+                locales,faltantes,diferencias,cancelados,recuperados,cierre) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (*periodo.llave, datetime.now().isoformat(timespec="seconds"), origen, len(sat),
+                 len(locales), faltan, dif, cancelados, len(nuevos), cierre))
+        return dict(filas=filas, sat=len(sat), locales=len(locales), faltan=faltan, diferencias=dif,
+                    cancelados=cancelados, cierre=cierre, origen=origen, fecha=fuente["fecha"] if fuente else "",
+                    pendientes=[tuple(r) for r in pendientes], coincidencias=len(sat.keys() & locales.keys()))
+
+
+def historial(config, cliente, rfc, anio):
+    with Catalogo(config.db_path) as cat:
+        rfc_actual(cat.conn, cliente, rfc)
+        cat.conn.row_factory = sqlite3.Row
+        return [dict(r) for r in cat.conn.execute("""SELECT * FROM cotejo_historial
+            WHERE cliente=? AND rfc=? AND periodo LIKE ? ORDER BY id DESC""", (cliente,rfc,str(anio)+"-%"))]
+
+
+def importes(filas):
+    grupos = defaultdict(lambda: [Decimal(0), Decimal(0)])
+    for f in filas:
+        if f["tipo"] == "P":
+            continue
+        for i, campo in enumerate(("monto", "total")):
+            if f[campo] is not None:
+                estado = f["sat"] if not i else f["local"] or f["sat"] or "Sin validar"
+                moneda = f["moneda"] if not i else f.get("moneda_local") or f["moneda"]
+                grupos[f["direccion"], f["tipo"], moneda, estado][i] += Decimal(f[campo])
+    return [(*k, a, b, a-b) for k, (a,b) in sorted(grupos.items())]
+
+
+def control_mensual(historia, anio, sentidos):
+    ultimos = {}
+    for h in historia:
+        ultimos.setdefault((h["periodo"], h["direccion"]), h)
+    for i in range(1, 13):
+        mes = f"{anio}-{i:02}"
+        for d in sentidos:
+            yield ultimos.get((mes, d), dict(periodo=mes, direccion=d, cierre="Sin conciliar"))
+
+
+def aviso(ruta, cliente, periodo=None, tipo=None, direccion=None):
+    """Lectura breve para los otros módulos, siempre con el RFC activo."""
+    if not cliente or not ruta or not Path(ruta).is_file():
+        return None
+    try:
+        with Catalogo(Path(ruta), solo_lectura=True) as cat:
+            rfc = rfc_actual(cat.conn, cliente)
+            db = cat.conn
+            db.row_factory = sqlite3.Row
+            if not periodo:
+                fila = db.execute("""SELECT periodo FROM (
+                    SELECT periodo,fecha,id FROM cotejo_historial WHERE cliente=? AND rfc=?
+                    UNION ALL SELECT periodo,fecha,0 FROM cotejo_pedido WHERE cliente=? AND rfc=?
+                    ) ORDER BY fecha DESC,id DESC LIMIT 1""", (cliente, rfc, cliente, rfc)).fetchone()
+                if not fila:
+                    return None
+                periodo = fila[0]
+            args = [cliente, rfc, periodo]
+            where = "cliente=? AND rfc=? AND periodo=?"
+            if direccion:
+                where += " AND direccion=?"
+                args.append(direccion)
+            pendientes = db.execute("SELECT COUNT(*) FROM cotejo_pedido WHERE "+where, args).fetchone()[0]
+            if not db.execute("SELECT 1 FROM cotejo_historial WHERE "+where, args).fetchone() and not pendientes:
+                return None
+            if tipo:
+                where += " AND tipo=?"
+                args.append(tipo)
+            n = db.execute("SELECT COUNT(*) FROM cotejo_resultado WHERE "+where+
+                           " AND estado NOT IN ('Conciliado','Cancelado')", args).fetchone()[0]
+            return periodo, n, pendientes
+    except (ValueError, sqlite3.Error):
+        return None
+
+
+CAMPOS = {"estado":"Resultado", "direccion":"Dirección", "tipo":"Tipo", "fecha":"Emisión",
+          "emisor_nombre":"Emisor", "emisor":"RFC emisor", "receptor_nombre":"Receptor",
+          "receptor":"RFC receptor", "monto":"Total SAT", "total":"Total local", "moneda":"Moneda",
+          "sat":"Estado SAT", "local":"Estado previo", "baja":"Cancelación", "uuid":"UUID",
+          "serie":"Serie", "folio":"Folio", "ruta":"Archivo"}
+HIST = {"periodo":"Periodo", "direccion":"Dirección", "cierre":"Revisión", "total":"SAT",
+        "locales":"Locales", "faltantes":"Faltantes", "diferencias":"Por revisar",
+        "cancelados":"Cancelados", "recuperados":"Recuperados", "fecha":"Fecha de revisión", "origen":"Fuente"}
+TOTALES = ("Dirección", "Tipo", "Moneda", "Estado", "SAT", "ConXml", "Diferencia")
+
+
+def exportar(ruta, periodo, filas, historia, resumen):
+    from openpyxl import Workbook
+    from openpyxl.styles import PatternFill, Font
+    from openpyxl.utils import get_column_letter
+    from openpyxl.cell import WriteOnlyCell
+    wb = Workbook(write_only=True)
+
+    def hoja(titulo, columnas, valores):
+        ws = wb.create_sheet(titulo)
+        ws.freeze_panes = "A2"
+        for i, nombre in enumerate(columnas, 1):
+            ws.column_dimensions[get_column_letter(i)].width = 40 if nombre in ("UUID","Archivo","Emisor","Receptor") else 21
+        def linea(vals, cabecera=False):
+            celdas = []
+            for v in vals:
+                celda = WriteOnlyCell(ws, value=v)
+                if isinstance(v, str):
+                    celda.data_type = "s"
+                if cabecera:
+                    celda.font = Font(bold=True, color="FFFFFF")
+                    celda.fill = PatternFill("solid", fgColor="243966")
+                elif isinstance(v, Decimal):
+                    celda.number_format = '#,##0.00####'
+                elif isinstance(v, str) and v in FALTAN | OK:
+                    celda.fill = PatternFill("solid", fgColor="D6F5E7" if v in OK else "FFE4D7")
+                celdas.append(celda)
+            ws.append(celdas)
+        linea(columnas, True)
+        n = 1
+        for vals in valores:
+            linea(vals)
+            n += 1
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(columnas))}{n}"
+
+    hoja("Resumen", ("RFC","Periodo","Dirección","Cobertura","SAT","Locales","Diferencias","Fuente","Fecha fuente"),
+         ((periodo.rfc, periodo.mes, d, r["cierre"], r["sat"], r["locales"], r["diferencias"], r["origen"],r["fecha"])
+          for d,r in resumen.items()))
+    hoja("Importes", TOTALES, importes(filas))
+    for nombre, filtro in (("Conciliación", lambda f: True), ("Emitidos", lambda f:f["direccion"]=="Emitidos"),
+            ("Recibidos", lambda f:f["direccion"]=="Recibidos"), ("Faltantes", lambda f:f["estado"] in FALTAN),
+            ("Cancelados", lambda f:f["sat"]=="Cancelado"), ("Diferencias", lambda f:f["estado"] not in OK),
+            ("Recuperados", lambda f:f["recuperado"])):
+        hoja(nombre, list(CAMPOS.values()), ([Decimal(f[k]) if k in ("monto","total") and f[k] is not None
+              else f[k] for k in CAMPOS] for f in filas if filtro(f)))
+    hoja("Historial", list(HIST.values()), ([h.get(k) for k in HIST] for h in historia))
+    wb.save(ruta)

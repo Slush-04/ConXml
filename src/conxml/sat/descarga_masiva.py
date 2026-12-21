@@ -109,6 +109,8 @@ class RespuestaSAT:
     estado: int | None = None
     numero_cfdis: int = 0
     paquetes: list[str] = field(default_factory=list)
+    conteo_explicito: bool = False
+    codigo_estado_solicitud: str = ""
 
 
 @dataclass
@@ -119,6 +121,7 @@ class FiltroDescarga:
     fecha_final: date
     tipo_comprobante: str = ""
     hora_final: time | None = None
+    metadatos: bool = False
 
     def validar(self) -> None:
         self.rfc = self.rfc.strip().upper()
@@ -166,14 +169,15 @@ class ClienteDescargaSAT:
             "FechaFinal": (datetime.combine(filtro.fecha_final, filtro.hora_final).isoformat(timespec="seconds")
                            if filtro.hora_final else _fecha_sat(filtro.fecha_final, inicio=False)),
             "RfcSolicitante": filtro.rfc,
-            "TipoSolicitud": "CFDI",
+            "TipoSolicitud": "Metadata" if filtro.metadatos else "CFDI",
         }
         if filtro.direccion == "Emitidos":
             attrs["RfcEmisor"] = filtro.rfc
         else:
             attrs["RfcReceptor"] = filtro.rfc
             # La descarga de XML recibidos requiere solicitar comprobantes vigentes.
-            attrs["EstadoComprobante"] = "Vigente"
+            if not filtro.metadatos:
+                attrs["EstadoComprobante"] = "Vigente"
         solicitud = etree.SubElement(root, f"{{{SAT_NS}}}solicitud", attrib=attrs)
         if filtro.tipo_comprobante:
             solicitud.set("TipoComprobante", filtro.tipo_comprobante)
@@ -193,6 +197,18 @@ class ClienteDescargaSAT:
         _firmar_peticion(solicitud, self.fiel)
         respuesta = self._post(ENDPOINT_VERIFICACION, ACTION_VERIFICACION, _envolver(root), token)
         estado = _buscar_texto(respuesta, "EstadoSolicitud")
+        codigo = _buscar_texto(respuesta, "CodigoEstadoSolicitud")
+        mensaje = _buscar_texto(respuesta, "Mensaje")
+        if estado == "5":
+            motivo = {
+                "5002": "Límite de solicitudes con los mismos parámetros agotado",
+                "5003": "Se superó el máximo de comprobantes por solicitud",
+                "5004": "El SAT no encontró información para estos filtros",
+                "5005": "Ya existe una solicitud vigente con los mismos parámetros",
+            }.get(codigo, "El SAT no especificó el motivo del rechazo")
+            if mensaje and "aceptada" not in mensaje.casefold():
+                motivo = f"{motivo} · {mensaje}"
+            mensaje = f"SAT {codigo or 'sin código de solicitud'} · {motivo}"
         paquetes = [
             _texto(el) for el in respuesta.iter()
             if etree.QName(el).localname.casefold() in {"idsPaquete".casefold(), "idpaquete"}
@@ -208,9 +224,11 @@ class ClienteDescargaSAT:
         return RespuestaSAT(
             id_solicitud=id_solicitud,
             cod_estatus=_buscar_texto(respuesta, "CodEstatus"),
-            mensaje=_buscar_texto(respuesta, "Mensaje"),
+            mensaje=mensaje,
+            codigo_estado_solicitud=codigo,
             estado=int(estado) if estado.isdigit() else None,
             numero_cfdis=_entero(_buscar_texto(respuesta, "NumeroCFDIs")),
+            conteo_explicito=_buscar_texto(respuesta, "NumeroCFDIs").isdigit(),
             paquetes=paquetes,
         )
 

@@ -24,6 +24,7 @@ ICONO_ICNS = "src/conxml/ui/assets/logo_conxml.icns"
 icono_principal = ICONO_ICNS if (sys.platform == "darwin" and os.path.exists(ICONO_ICNS)) else ICONO_ICO
 
 datas_gui = [
+    ("src/conxml/ui/assets/boton_*.png", "assets"),
     (ICONO_ICO, "assets"),
     (ICONO_PNG, "assets"),
     ("src/conxml/ui/assets/introduccion.mp4", "assets"),

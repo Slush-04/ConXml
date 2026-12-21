@@ -158,7 +158,51 @@ CREATE TABLE IF NOT EXISTS sat_ejecuciones_periodicas (
 CREATE TABLE IF NOT EXISTS sat_solicitudes_periodicas (
     id_sat TEXT PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS sat_divisiones (
+    cliente TEXT NOT NULL, rfc TEXT NOT NULL, direccion TEXT NOT NULL,
+    tipo TEXT NOT NULL, inicio TEXT NOT NULL, fin TEXT NOT NULL,
+    origen TEXT NOT NULL, folio TEXT UNIQUE,
+    PRIMARY KEY(cliente,rfc,direccion,tipo,inicio,fin)
+);
 
+CREATE TABLE IF NOT EXISTS cotejo_sat (
+    cliente TEXT, rfc TEXT, periodo TEXT, direccion TEXT, origen TEXT,
+    fecha TEXT, completo INTEGER, datos TEXT,
+    PRIMARY KEY(cliente,rfc,periodo,direccion)
+);
+CREATE TABLE IF NOT EXISTS cotejo_recuperado (
+    cliente TEXT, rfc TEXT, periodo TEXT, direccion TEXT, uuid TEXT,
+    PRIMARY KEY(cliente,rfc,periodo,direccion,uuid)
+);
+CREATE TABLE IF NOT EXISTS cotejo_validacion (
+    cliente TEXT, rfc TEXT, uuid TEXT, estado TEXT, fecha TEXT,
+    PRIMARY KEY(cliente,rfc,uuid)
+);
+CREATE TABLE IF NOT EXISTS cotejo_resultado (
+    cliente TEXT, rfc TEXT, periodo TEXT, direccion TEXT, uuid TEXT, estado TEXT, tipo TEXT,
+    PRIMARY KEY(cliente,rfc,periodo,direccion,uuid)
+);
+CREATE TABLE IF NOT EXISTS cotejo_historial (
+    id INTEGER PRIMARY KEY, cliente TEXT, rfc TEXT, periodo TEXT, direccion TEXT,
+    fecha TEXT, origen TEXT, total INTEGER, locales INTEGER, faltantes INTEGER,
+    diferencias INTEGER, cancelados INTEGER, recuperados INTEGER, cierre TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cotejo_historial ON cotejo_historial(cliente,rfc,periodo,direccion,id);
+CREATE TABLE IF NOT EXISTS cotejo_rechazo (
+    cliente TEXT, rfc TEXT, periodo TEXT, direccion TEXT, tipo TEXT,
+    solicitud TEXT, estado TEXT, fecha TEXT, filtro TEXT,
+    PRIMARY KEY(cliente,rfc,periodo,direccion,filtro)
+);
+CREATE TABLE IF NOT EXISTS cotejo_finalizado (
+    cliente TEXT, rfc TEXT, periodo TEXT, direccion TEXT, tipo TEXT,
+    solicitud TEXT, fecha TEXT, cantidad INTEGER,
+    PRIMARY KEY(cliente,rfc,solicitud,tipo,periodo,direccion)
+);
+CREATE TABLE IF NOT EXISTS cotejo_pedido (
+    cliente TEXT, rfc TEXT, periodo TEXT, direccion TEXT, tipo TEXT,
+    solicitud TEXT, estado TEXT, objetivos TEXT, fecha TEXT,
+    PRIMARY KEY(cliente,rfc,periodo,direccion,tipo)
+);
 CREATE TABLE IF NOT EXISTS catalogo_meta (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     identidad TEXT NOT NULL,
@@ -972,13 +1016,11 @@ class Catalogo:
 
     def limpiar(self) -> None:
         """Vacía todas las tablas del catálogo para iniciar un nuevo lote limpio."""
-        self.conn.executescript(
-            "DELETE FROM seleccion_boveda; "
-            "DELETE FROM seleccion_boveda_periodo_pago; "
-            "DELETE FROM doctos_relacionados; "
-            "DELETE FROM pagos; "
-            "DELETE FROM comprobantes_clientes; "
-            "DELETE FROM comprobantes; "
-            "DELETE FROM errores; "
-        )
-        self.commit()
+        with self._transaccion():
+            self.conn.execute("DELETE FROM seleccion_boveda")
+            self.conn.execute("DELETE FROM seleccion_boveda_periodo_pago")
+            self.conn.execute("DELETE FROM doctos_relacionados")
+            self.conn.execute("DELETE FROM pagos")
+            self.conn.execute("DELETE FROM comprobantes_clientes")
+            self.conn.execute("DELETE FROM comprobantes")
+            self.conn.execute("DELETE FROM errores")

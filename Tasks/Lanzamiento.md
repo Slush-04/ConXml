@@ -2,7 +2,7 @@
 
 **Dictamen del 12 de diciembre de 2026 — No distribuir aún.** Autorizado técnicamente para continuar ensayos locales con datos ficticios. La compilación comercial probada usa una clave temporal y un dominio de ejemplo. No puede activar licencias de clientes. Versión revisada 0.2.32 en macOS ARM64.
 
-[Detalle de cambios](Operaciones.md) · [Pruebas y resultados](Evidencia.md) · [Guía del piloto](Piloto.md) · [Integración del administrador](../../ConXml-UpdateManager-main/docs/verificacion-conxml.md)
+[Pruebas previas a distribuir](Pruebas-distribucion.md) · [Detalle de cambios](Operaciones.md) · [Pruebas y resultados](Evidencia.md) · [Guía del piloto](Piloto.md) · [Integración del administrador](../../ConXml-UpdateManager-main/docs/verificacion-conxml.md)
 
 ## Tablero de ocho fases
 

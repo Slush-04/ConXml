@@ -19,8 +19,6 @@ CFDI_NS = "http://www.sat.gob.mx/cfd/4"
 TFD_NS = "http://www.sat.gob.mx/TimbreFiscalDigital"
 NSMAP = {"cfdi": CFDI_NS, "tfd": TFD_NS}
 
-_PARSER = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
-
 
 class CFDIParseError(Exception):
     """Error al parsear un XML de CFDI."""
@@ -82,15 +80,23 @@ def _parse_retenciones(el_impuestos: etree._Element | None) -> list[Retencion]:
     ]
 
 
+def _leer_raiz(path: Path, contenido: bytes | None = None) -> etree._Element:
+    """Lee CFDI sin cargar DTD, resolver entidades ni permitir acceso a red."""
+    parser = etree.XMLParser(load_dtd=False, resolve_entities=False, no_network=True, huge_tree=False)
+    try:
+        with (path.open("rb") if contenido is None else BytesIO(contenido)) as origen:
+            tree = etree.parse(origen, parser=parser)
+    except etree.XMLSyntaxError as exc:
+        raise CFDIParseError(path, f"no es un XML válido: {exc}") from exc
+    if tree.docinfo.doctype:
+        raise CFDIParseError(path, "no se admite DOCTYPE en CFDI")
+    return tree.getroot()
+
+
 def parse_comprobante(ruta: str | Path, *, contenido: bytes | None = None) -> Comprobante:
     """Parsea un archivo XML de CFDI 4.0 y devuelve su modelo tipado."""
     path = Path(ruta)
-    try:
-        tree = etree.parse(str(path) if contenido is None else BytesIO(contenido), parser=_PARSER)
-    except etree.XMLSyntaxError as exc:
-        raise CFDIParseError(path, f"no es un XML válido: {exc}") from exc
-
-    root = tree.getroot()
+    root = _leer_raiz(path, contenido)
     version = root.get("Version")
     if etree.QName(root).localname != "Comprobante" or version != "4.0":
         raise UnsupportedVersionError(

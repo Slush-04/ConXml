@@ -333,3 +333,45 @@ def test_paquete_exige_politica_de_licencia(monkeypatch):
     monkeypatch.setattr(sys, 'frozen', True, raising=False)
     with pytest.raises(lc.LicenseError):
         lc.LicenseClient(mode='development', vault=None)
+
+
+@pytest.mark.parametrize("path", ["/v1/activate", "/v1/check-in"])
+def test_compatibilidad_con_servidor_sin_avisos(monkeypatch, path):
+    calls = []
+    payload = dict(device_id="equipo", nonce="consulta", controls={"schema": 1}, telemetry={})
+
+    def request(*args, **kwargs):
+        calls.append(kwargs)
+        response = lc.requests.Response()
+        response.status_code = 400 if "controls" in kwargs["json"] else 200
+        response._content = (b'{"error":"invalid_request"}' if response.status_code == 400
+                             else b'{"schema":1}')
+        response._content_consumed = True
+        return response
+
+    monkeypatch.setattr(lc.requests, "request", request)
+    assert lc.request_json("https://test.invalid", path, payload, "test") == {"schema": 1}
+    assert len(calls) == 2
+    assert calls[0]["json"] == payload and "controls" in payload
+    assert calls[1]["json"] == dict(device_id="equipo", nonce="consulta", telemetry={})
+    assert calls[0]["headers"] == calls[1]["headers"]
+
+
+@pytest.mark.parametrize("status,error,attempts", [
+    (400, "invalid_request", 2), (400, "invalid_code", 1), (403, "denied", 1),
+])
+def test_compatibilidad_limita_reintentos(monkeypatch, status, error, attempts):
+    calls = []
+
+    def request(*args, **kwargs):
+        calls.append(kwargs["json"])
+        response = lc.requests.Response()
+        response.status_code = status
+        response._content = json.dumps({"error": error}).encode()
+        response._content_consumed = True
+        return response
+
+    monkeypatch.setattr(lc.requests, "request", request)
+    with pytest.raises(LicenseError):
+        lc.request_json("https://test.invalid", "/v1/activate", {"controls": {}, "nonce": "n"})
+    assert len(calls) == attempts

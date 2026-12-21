@@ -11,16 +11,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from pathlib import Path
 
 from lxml import etree
 
 from conxml.cfdi.models import Comprobante
-from conxml.cfdi.parser import NSMAP, CFDIParseError, _dec, _fecha
+from conxml.cfdi.parser import NSMAP, _dec, _fecha, _leer_raiz
 
 NOMINA_NS = "http://www.sat.gob.mx/nomina12"
-
-_PARSER = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
 
 
 @dataclass
@@ -145,14 +142,8 @@ def parse_nomina(comprobante: Comprobante) -> Nomina | None:
 
     Devuelve None si el comprobante no trae complemento de nómina.
     """
-    ruta: Path = comprobante.ruta
-    try:
-        tree = etree.parse(str(ruta), parser=_PARSER)
-    except etree.XMLSyntaxError as exc:
-        raise CFDIParseError(ruta, f"no es un XML válido: {exc}") from exc
-
     nsmap = {**NSMAP, "n12": NOMINA_NS}
-    root = tree.getroot()
+    root = _leer_raiz(comprobante.ruta)
     nodos = root.xpath("cfdi:Complemento/n12:Nomina", namespaces=nsmap)
     if not nodos:
         return None
