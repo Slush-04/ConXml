@@ -209,36 +209,53 @@ def revision_firma(config, cliente):
     return None
 
 
+def _par_anterior(config, cliente):
+    if not config.db_path.is_file():
+        raise PendienteRevision("falta catálogo")
+    with closing(sqlite3.connect(config.db_path)) as db:
+        claves = [c for c, in db.execute("SELECT clave FROM clientes")
+                  if clave_segura(c).casefold() == clave_segura(cliente).casefold()]
+    if claves != [cliente]:
+        raise PendienteRevision("clave antigua no única")
+    base = config.base
+    local, anterior, raiz = _antiguas(config, cliente)
+    pares = []
+    for carpeta in (local, anterior, raiz):
+        if not carpeta.is_dir():
+            continue
+        if carpeta == raiz and not any(
+            p.suffix.lower() in {".cer", ".crt", ".key"} for p in raiz.iterdir()
+        ):
+            continue
+        marca = _segura(base, (raiz if carpeta == raiz else carpeta.parent) / _MARCA)
+        if not marca.is_file() or marca.read_text("utf-8") != cliente:
+            raise PendienteRevision("dueño antiguo sin comprobar")
+        pares.append(_par(carpeta))
+    if len(pares) != 1 or not all(pares[0]):
+        raise PendienteRevision("par antiguo ausente o ambiguo")
+    if carpeta_firma(config, cliente).exists():
+        raise PendienteRevision("ya existe destino")
+    return pares[0]
+
+
+def archivos_para_buzon(config, cliente):
+    """Acceso puntual de solo lectura. No migra ni reemplaza la e.firma."""
+    with _LOCK:
+        actual = carpeta_firma(config, cliente)
+        if actual.exists():
+            par = _par(actual)
+            if not all(par):
+                raise PendienteRevision("e.firma incompleta o ambigua")
+            return par
+        return _par_anterior(config, cliente)
+
+
 def migrar_firma(config, cliente):
     """Copia explícita, nunca automática. Devuelve el estado para revisión."""
     with _LOCK:
         try:
-            if not config.db_path.is_file():
-                raise PendienteRevision("falta catálogo")
-            with closing(sqlite3.connect(config.db_path)) as db:
-                claves = [c for c, in db.execute("SELECT clave FROM clientes")
-                          if clave_segura(c).casefold() == clave_segura(cliente).casefold()]
-            if claves != [cliente]:
-                raise PendienteRevision("clave antigua no única")
-            base = config.base
-            local, anterior, raiz = _antiguas(config, cliente)
-            pares = []
-            for carpeta in (local, anterior, raiz):
-                if not carpeta.is_dir():
-                    continue
-                if carpeta == raiz and not any(
-                    p.suffix.lower() in {".cer", ".crt", ".key"} for p in raiz.iterdir()
-                ):
-                    continue
-                marca = _segura(base, (raiz if carpeta == raiz else carpeta.parent) / _MARCA)
-                if not marca.is_file() or marca.read_text("utf-8") != cliente:
-                    raise PendienteRevision("dueño antiguo sin comprobar")
-                pares.append(_par(carpeta))
-            if len(pares) != 1 or not all(pares[0]):
-                raise PendienteRevision("par antiguo ausente o ambiguo")
-            if carpeta_firma(config, cliente).exists():
-                raise PendienteRevision("ya existe destino")
-            _publicar(config, cliente, pares[0])
+            par = _par_anterior(config, cliente)
+            _publicar(config, cliente, par)
             return "Migrada, originales conservados"
         except (ValueError, OSError, sqlite3.Error) as exc:
             return f"e.firma de {cliente} pendiente de revisión. {exc}"

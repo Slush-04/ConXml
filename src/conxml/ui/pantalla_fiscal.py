@@ -1,10 +1,10 @@
 """Expediente por cliente y control de certificados de todo el despacho."""
-import sqlite3
+import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 import customtkinter as ctk
 
-from conxml import estado_local, expediente, vencimientos
+from conxml import estado_local, servicios, vencimientos
 from conxml.archivos import abrir_local
 from conxml.ui import theme as th
 from conxml.ui.widgets import BarraAdaptable, BotonPrimario, BotonSecundario, Encabezado, PanelCard, texto_adaptable
@@ -111,68 +111,12 @@ class PanelFiscal(ctk.CTkFrame):
         texto.configure(state="disabled")
 
 
-class PantallaExpediente(PanelFiscal):
-    def __init__(self, parent, app):
-        super().__init__(parent, app, "Expediente fiscal",
-            "Guarda PDF o .cer en Entrada fiscal. Cada minuto, con ConXml abierto, se copian al cliente identificado por RFC. Los originales se conservan.",
-            {"Documento": 155, "Periodo": 80, "Importado": 135, "Archivo": 320})
-        self.barra.agregar(BotonPrimario(self.barra, "Descargas SAT", lambda: app.navegar("cola_sat")))
-        self.barra.agregar(BotonSecundario(self.barra, "Importar archivos", self.importar))
-        self.barra.agregar(BotonSecundario(self.barra, "Entrada fiscal",
-                                          lambda: self._abrir(self.control.entrada, True)))
-        self.barra.agregar(BotonSecundario(self.barra, "Procesar ahora", self.procesar))
-        self.buscador("Buscar documento o año")
-        self.historial = self.acciones.agregar(BotonSecundario(self.acciones, "Resultados", self.resultados))
-        self.carpeta = self.acciones.agregar(BotonSecundario(self.acciones, "Ver expediente",
-                                              lambda: self._abrir(self.ruta, True)))
-        self.acciones.agregar(BotonSecundario(self.acciones, "Bóveda de XML", lambda: app.navegar("boveda")))
-
-    def al_mostrar(self):
-        self.buscar.delete(0, "end")
-        self.refrescar()
-
-    def refrescar(self):
-        control = self.control
-        self.ruta = None
-        documentos = []
-        try:
-            cliente = next((c for c in control.clientes() if c["clave"] == self.app.cliente_actual), None)
-            if not cliente:
-                raise ValueError("Selecciona un cliente para ver su expediente.")
-            clave, rfc = cliente["clave"], cliente["rfc"]
-            self.ruta = expediente.raiz(control.config, clave, rfc)
-            documentos = expediente.listar(control.config, clave, rfc)
-            self.resumen.configure(text=f"{cliente['nombre']}  ·  {rfc}  ·  {len(documentos)} archivos")
-        except (ValueError, OSError, sqlite3.Error) as exc:
-            self.resumen.configure(text=str(exc))
-        self.carpeta.configure(state="normal" if self.ruta else "disabled")
-        self.mostrar((d, (expediente.CATEGORIAS[d.categoria], d.periodo or "—",
-                           d.fecha.strftime("%d/%m/%Y %H:%M"), d.ruta.name), "") for d in documentos)
-        estados = [r.estado for r in control.resultados.values()]
-        self.historial.configure(text=f"Resultados ({len(estados)})")
-        self.pie.configure(text=control.error or (f"Procesando {len(control.cola)} archivos…" if control.cola else
-            f"Todos los clientes · Esta sesión · {estados.count('Archivado')} archivados · "
-            f"{estados.count('Duplicado')} duplicados · {estados.count('Pendiente')} pendientes"))
-
-    def importar(self):
-        rutas = filedialog.askopenfilenames(parent=self, title="Clasificar archivos de todos los clientes",
-                                           filetypes=[("Documentos fiscales", ("*.pdf", "*.cer"))])
-        if rutas:
-            self.control.agregar(rutas)
-
-    def procesar(self):
-        try:
-            self.control.entrada.mkdir(mode=0o700, parents=True, exist_ok=True)
-            self.control.examinar(forzar=True)
-        except OSError as exc:
-            messagebox.showerror(self.titulo, str(exc), parent=self)
-
 class PantallaVencimientos(PanelFiscal):
     def __init__(self, parent, app):
-        super().__init__(parent, app, "Vencimientos de e.firma y sellos digitales",
+        super().__init__(parent, app, "Certificados digitales y vencimientos",
             "Todos los clientes activos. El aviso del menú cuenta certificados vencidos y próximos a vencer. La vigencia es local y no comprueba revocaciones.",
             {"Estado": 115, "Cliente": 148, "RFC": 130, "Tipo": 120, "Días": 55,
-             "Vencimiento": 145, "Serie": 190})
+             "Vencimiento": 145, "Serie": 190, "Archivo": 180})
         self.barra.agregar(ctk.CTkLabel(self.barra, text="Avisar desde"))
         self.plazo = self.barra.agregar(ctk.CTkComboBox(self.barra, width=112, state="readonly",
             values=[f"{n} días" if n != 1 else "1 día" for n in vencimientos.PLAZOS], command=self.cambiar_plazo))
@@ -183,12 +127,25 @@ class PantallaVencimientos(PanelFiscal):
         self.filtro.set("Todos")
         self.buscador("Nombre, RFC o serie")
         self.barra.agregar(BotonSecundario(self.barra, "Actualizar", self.control.actualizar))
+        self.boton_carpeta = self.acciones.agregar(
+            BotonSecundario(self.acciones, "Abrir carpeta", self.abrir_carpeta))
+        self.acciones.agregar(BotonSecundario(self.acciones, "Recuperar en SAT", self.recuperar))
         self.etiquetas = []
         for tipo in vencimientos.TIPOS[:2]:
             boton = BotonSecundario(self.acciones, "Marcar " + tipo, lambda t=tipo: self.marcar(t))
             self.etiquetas.append(self.acciones.agregar(boton))
         self.acciones.agregar(BotonPrimario(self.acciones, "Importar .cer", self.importar))
         self.acciones.agregar(BotonSecundario(self.acciones, "Resultados", self.resultados))
+
+    def abrir_carpeta(self):
+        fila = self.elegido()
+        if fila and fila.ruta:
+            self._abrir(fila.ruta.parent)
+
+    def recuperar(self):
+        url = servicios.SERVICIOS["certificados"][1]
+        if not webbrowser.open(url):
+            messagebox.showerror(self.titulo, f"Abre esta dirección en tu navegador\n{url}", parent=self)
 
     def importar(self):
         rutas = filedialog.askopenfilenames(parent=self, title="Certificados de todos los clientes",
@@ -215,9 +172,10 @@ class PantallaVencimientos(PanelFiscal):
     def seleccion(self):
         super().seleccion()
         fila = self.elegido()
+        self.boton_carpeta.configure(state="normal" if fila and fila.ruta else "disabled")
         for boton in self.etiquetas:
             boton.configure(state="normal" if fila and fila.huella else "disabled")
-        pendientes = self.app.avisos_fiscales.get("expediente", 0)
+        pendientes = getattr(self.control, "pendientes_clasificacion", 0)
         aviso = f"{pendientes} pendientes de clasificación. Consulta Resultados." if pendientes else ""
         if self.control.cola:
             aviso = "Importando archivos…"
@@ -241,5 +199,5 @@ class PantallaVencimientos(PanelFiscal):
             if criterio not in ("Todos", "Alertas", v.tipo, v.estado):
                 continue
             fecha = v.fin.astimezone().strftime("%d/%m/%Y %H:%M") if v.fin else "—"
-            filas.append((v, (v.estado, v.nombre, v.rfc, v.tipo, v.dias, fecha, v.serie), v.estado))
+            filas.append((v, (v.estado, v.nombre, v.rfc, v.tipo, v.dias, fecha, v.serie, v.ruta.name if v.ruta else "—"), v.estado))
         self.mostrar(filas)

@@ -12,6 +12,7 @@ from conxml.directorios import preparar_cliente
 from conxml.config import Config
 from conxml.ui.tabla_visor import TablaVisor
 from conxml.ui import theme as th
+from conxml.ui.iconos import icono
 from conxml.ui import responsive as resp
 from conxml.ui.widgets import (
     BotonPrimario, BotonSecundario, Encabezado, PanelCard, texto_adaptable,
@@ -110,11 +111,14 @@ class PantallaClientes(ctk.CTkFrame):
         acciones = ctk.CTkFrame(pie, fg_color="transparent")
         acciones.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 10))
         acciones.columnconfigure(0, weight=1)
-        self._btn_editar = BotonSecundario(acciones, "Editar cliente", self._editar, state="disabled")
+        self._btn_editar = BotonSecundario(acciones, "Editar cliente", self._editar, state="disabled",
+                                           image=icono("editar", th.TEXTO_SECUNDARIO, 16))
         self._btn_editar.grid(row=0, column=0, sticky="w")
-        self._btn_carpeta = BotonSecundario(acciones, "Abrir carpeta", self._abrir_carpeta, state="disabled")
+        self._btn_carpeta = BotonSecundario(acciones, "Abrir carpeta", self._abrir_carpeta, state="disabled",
+                                            image=icono("boveda", th.TEXTO_SECUNDARIO, 16))
         self._btn_carpeta.grid(row=0, column=1, padx=(6, 0))
-        self._btn_entrar = BotonPrimario(acciones, "Entrar al cliente", self._entrar, state="disabled")
+        self._btn_entrar = BotonPrimario(acciones, "Entrar al cliente", self._entrar, state="disabled",
+                                        image=icono("entrar", "#FFFFFF", 16))
         self._btn_entrar.grid(row=0, column=2, sticky="e", padx=(8, 0))
         texto_adaptable(self._lbl_seleccion, pie, margen=32)
 
@@ -143,7 +147,8 @@ class PantallaClientes(ctk.CTkFrame):
             entrada.grid(row=fila + 1, column=0, sticky="ew", padx=16, pady=(0, 10))
             entrada.bind("<Return>", lambda _event: self._guardar())
             setattr(self, atributo, entrada)
-        self._btn_guardar = BotonPrimario(self._formulario, "Guardar cliente", self._guardar)
+        self._btn_guardar = BotonPrimario(self._formulario, "Guardar cliente", self._guardar,
+                                          image=icono("guardar", "#FFFFFF", 16))
         self._btn_guardar.grid(row=8, column=0, sticky="ew", padx=16, pady=(4, 8))
         BotonSecundario(self._formulario, "Volver a la lista", self._cerrar_formulario).grid(
             row=9, column=0, sticky="ew", padx=16, pady=(0, 16),

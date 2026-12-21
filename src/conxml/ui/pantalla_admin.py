@@ -37,9 +37,8 @@ from conxml.ui import theme as th
 from conxml.ui.selector_fecha import SelectorFecha
 from conxml.ui import responsive as resp
 from conxml.ui.columnas import GestorColumnas
-from conxml.ui.iconos import icono
+from conxml.ui.iconos import icono, icono_tabla
 from conxml.ui.widgets import (
-    BotonPrimario,
     BotonSecundario,
     BotonIcono,
     Encabezado,
@@ -101,6 +100,7 @@ _COLUMNAS_CFDI40 = [
     ("ret_iva_16", "Ret IVA 16 Importe", 90),
     ("no_cert_sat", "No Certificado SAT", 140),
     ("no_cert_emisor", "No Certificado Emisor", 140),
+    ("cotejo", "Conciliación SAT", 155),
     ("ruta", "Archivo XML", 200),
 ]
 
@@ -381,12 +381,6 @@ class PanelResumenTotales(PanelCard):
             header,
             values=["Totales", "Vigentes", "Cancelados"],
             command=self._al_cambiar_filtro,
-            fg_color=th.FONDO_ENTRADA,
-            selected_color=th.PRIMARIO_FONDO,
-            selected_hover_color=th.BORDE,
-            unselected_color=th.FONDO_TARJETA,
-            unselected_hover_color=th.PRIMARIO_FONDO,
-            text_color=th.TEXTO,
             font=(th.FUENTE, th.TAM_NOTA, "bold"),
             height=26,
         )
@@ -403,12 +397,12 @@ class PanelResumenTotales(PanelCard):
         self._tarjetas: list[ctk.CTkFrame] = []
 
         items_def = [
-            ("ingresos", "Total Ingresos", th.PRIMARIO),
-            ("egresos", "Total Egresos", th.ROJO),
-            ("traslados", "Total Traslados", th.TEXTO_SECUNDARIO),
-            ("ppd", "Total PPD", th.AMBAR),
-            ("pue", "Total PUE", th.TEXTO_SECUNDARIO),
-            ("total", "Total XML", th.TEXTO),
+            ("ingresos", "Total Ingresos", th.TEXTO),
+            ("egresos", "Total Egresos", th.TEXTO),
+            ("traslados", "Total Traslados", th.TEXTO),
+            ("ppd", "Total PPD", th.TEXTO),
+            ("pue", "Total PUE", th.TEXTO),
+            ("total", "Total XML", th.PRIMARIO),
         ]
 
         for col, (clave, titulo, color) in enumerate(items_def):
@@ -420,17 +414,18 @@ class PanelResumenTotales(PanelCard):
             pad.pack(fill="both", expand=True, padx=8, pady=5)
 
             lbl_t = ctk.CTkLabel(
-                pad, text=f"{titulo} (0)", height=18, text_color=th.TEXTO_SECUNDARIO,
+                pad, text=f"{titulo} (0)", height=18, text_color=th.TEXTO_SECUNDARIO, justify="left",
                 font=(th.FUENTE, th.TAM_NOTA, "bold" if clave == "total" else "normal"), anchor="w",
             )
-            lbl_t.pack(anchor="w")
+            lbl_t.pack(anchor="w", fill="x")
+            texto_adaptable(lbl_t, pad, margen=0, minimo=48)
             self._labels_cnt[clave] = lbl_t
 
             lbl_m = ctk.CTkLabel(
                 pad, text="$0.00", height=22, text_color=color,
                 font=(th.FUENTE, th.TAM_BODY, "bold"), anchor="e",
             )
-            lbl_m.pack(anchor="w", pady=(2, 0))
+            lbl_m.pack(side="bottom", anchor="w", pady=(2, 0))
             self._labels_monto[clave] = lbl_m
 
     @property
@@ -586,13 +581,13 @@ class PanelResumenPagos(PanelCard):
         self._tarjetas: list[ctk.CTkFrame] = []
 
         items_def = [
-            ("fact_ppd", "Facturas PPD", th.PRIMARIO),
-            ("fact_p", "Facturas P", th.VERDE),
-            ("pagos", "Pagos", th.VERDE),
-            ("doctos", "Doctos Relacionados", "#0891B2"),
-            ("no_pagadas", "No pagadas", "#9333EA"),
-            ("tot_pagadas", "Totalmente pagadas", th.AMBAR),
-            ("parc_pagadas", "Parcialmente pagadas", "#9333EA"),
+            ("fact_ppd", "Facturas PPD", th.TEXTO),
+            ("fact_p", "Facturas P", th.TEXTO),
+            ("pagos", "Pagos", th.PRIMARIO),
+            ("doctos", "Doctos Relacionados", th.TEXTO),
+            ("no_pagadas", "No pagadas", th.TEXTO),
+            ("tot_pagadas", "Totalmente pagadas", th.TEXTO),
+            ("parc_pagadas", "Parcialmente pagadas", th.TEXTO),
         ]
 
         for col, (clave, titulo, color) in enumerate(items_def):
@@ -601,20 +596,21 @@ class PanelResumenPagos(PanelCard):
             self._tarjetas.append(card_item)
 
             pad = ctk.CTkFrame(card_item, fg_color="transparent")
-            pad.pack(fill="both", expand=True, padx=8, pady=5)
+            pad.pack(fill="both", expand=True, padx=4, pady=5)
 
             lbl_t = ctk.CTkLabel(
-                pad, text=f"{titulo} (0)", height=18, text_color=th.TEXTO_SECUNDARIO,
-                font=(th.FUENTE, th.TAM_NOTA, "bold"), anchor="w",
+                pad, text=f"{titulo} (0)", height=18, text_color=th.TEXTO_SECUNDARIO, justify="left",
+                font=(th.FUENTE, th.TAM_NOTA), anchor="w",
             )
-            lbl_t.pack(anchor="w")
+            lbl_t.pack(anchor="w", fill="x")
+            texto_adaptable(lbl_t, pad, margen=0, minimo=48)
             self._labels_cnt[clave] = lbl_t
 
             lbl_m = ctk.CTkLabel(
                 pad, text="$0.00", height=22, text_color=color,
-                font=(th.FUENTE, th.TAM_BODY, "bold"), anchor="e",
+                font=(th.FUENTE, th.TAM_NOTA, "bold"), anchor="e",
             )
-            lbl_m.pack(anchor="w", pady=(2, 0))
+            lbl_m.pack(side="bottom", anchor="w", pady=(2, 0))
             self._labels_monto[clave] = lbl_m
 
     @property
@@ -885,7 +881,11 @@ class PantallaAdministracion(ctk.CTkFrame):
             font=(th.FUENTE, th.TAM_NOTA),
         )
 
-        self._lbl_resultados.grid(row=0, column=2, sticky="e", padx=(8, 0))
+        self._etiquetas_boveda = ctk.CTkFrame(busqueda, fg_color="transparent", width=1, height=1)
+        self._etiquetas_boveda.grid(row=0, column=2, padx=(12, 0), sticky="w")
+        self._periodos_boveda = ()
+        self._filas_boveda = []
+        self._lbl_resultados.grid(row=0, column=3, sticky="e", padx=(8, 0))
         self._seg_vista = None
         self._combo_vista = None
         self._barra_vistas = None
@@ -903,12 +903,6 @@ class PantallaAdministracion(ctk.CTkFrame):
                 self._barra_vistas,
                 values=[titulo for _clave, titulo in VISTAS_PAGOS],
                 command=self._cambiar_vista,
-                fg_color=th.FONDO_ENTRADA,
-                selected_color=th.PRIMARIO_FONDO,
-                selected_hover_color=th.BORDE,
-                unselected_color=th.FONDO_TARJETA,
-                unselected_hover_color=th.PRIMARIO_FONDO,
-                text_color=th.TEXTO,
                 font=(th.FUENTE, th.TAM_TABLA),
                 height=30,
             )
@@ -918,14 +912,6 @@ class PantallaAdministracion(ctk.CTkFrame):
                 self._barra_vistas,
                 values=[titulo for _clave, titulo in VISTAS_PAGOS],
                 command=self._cambiar_vista,
-                fg_color=th.FONDO_ENTRADA,
-                border_color=th.BORDE,
-                corner_radius=th.RADIO_CAMPO,
-                text_color=th.TEXTO,
-                dropdown_fg_color=th.FONDO_TARJETA,
-                dropdown_text_color=th.TEXTO,
-                button_color=th.BORDE,
-                button_hover_color=th.PRIMARIO,
                 font=(th.FUENTE, th.TAM_BODY),
                 width=210,
             )
@@ -960,8 +946,11 @@ class PantallaAdministracion(ctk.CTkFrame):
             image=icono("boveda", th.TEXTO, 16),
         )
         marco_acciones.agregar(self._btn_boveda)
-        self._btn_validar = BotonPrimario(marco_acciones, "Validar estatus", self._validar,
-                                         image=icono("validar", "#FFFFFF", 16))
+        self._btn_cotejo = BotonSecundario(marco_acciones, "Conciliación SAT", lambda: self.app.navegar("cotejo"))
+        marco_acciones.agregar(self._btn_cotejo)
+        self._btn_validar = BotonIcono(
+            marco_acciones, "Validar estatus", self._validar, image=icono_tabla("validar"),
+        )
         marco_acciones.agregar(self._btn_validar)
 
         self._force = tk.BooleanVar(value=False)
@@ -971,7 +960,7 @@ class PantallaAdministracion(ctk.CTkFrame):
             variable=self._force,
             fg_color=th.PRIMARIO,
             hover_color=th.PRIMARIO_HOVER,
-            border_color=th.BORDE,
+            border_color=th.BORDE_CASILLA,
             text_color=th.TEXTO,
             corner_radius=4,
             font=(th.FUENTE, th.TAM_BODY),
@@ -980,9 +969,8 @@ class PantallaAdministracion(ctk.CTkFrame):
 
         self._btn_exportar = BotonIcono(
             marco_acciones, "Exportar Excel", self._exportar,
-            image=icono("excel", th.TEXTO),
+            image=icono_tabla("excel"),
         )
-        self._btn_exportar.configure(text="Excel", width=78)
         marco_acciones.agregar(self._btn_exportar)
 
         self.botones = [self._btn_validar, self._btn_exportar]
@@ -994,9 +982,8 @@ class PantallaAdministracion(ctk.CTkFrame):
 
         self._btn_columnas = BotonIcono(
             marco_acciones, "Columnas visibles", self._abrir_columnas,
-            image=icono("columnas", th.TEXTO),
+            image=icono_tabla("columnas"),
         )
-        self._btn_columnas.configure(text="Columnas", width=92)
         marco_acciones.agregar(self._btn_columnas)
 
         self._btn_ampliar = BotonIcono(
@@ -1380,6 +1367,10 @@ class PantallaAdministracion(ctk.CTkFrame):
 
     def al_mostrar(self) -> None:
         self._cliente_cargado = self.app.cliente_actual
+        from conxml.conciliacion import aviso
+        tipo = {MODO_NOMINA: "N", MODO_PAGOS: "P"}.get(self.modo)
+        rev = aviso(self.app.db_path, self._cliente_cargado, tipo=tipo)
+        self._btn_cotejo.configure(text=f"SAT · {rev[1]} por revisar ({rev[0]})" if rev and rev[1] else "Conciliación SAT")
         self._cargar_tabla()
 
     def _filtro_kwargs(self) -> dict[str, str]:
@@ -1797,6 +1788,30 @@ class PantallaAdministracion(ctk.CTkFrame):
             except tk.TclError:
                 self._tabla_poll_after = None
 
+    def _mostrar_periodos_boveda(self, periodos):
+        if periodos == self._periodos_boveda:
+            return
+        self._periodos_boveda = periodos
+        while len(self._filas_boveda) < len(periodos):
+            fila = []
+            for columna in range(3):
+                marco = ctk.CTkFrame(self._etiquetas_boveda, corner_radius=6,
+                                     fg_color=th.PRIMARIO_FONDO, border_width=1,
+                                     border_color=th.BORDE_CONTROL)
+                marco.grid(row=len(self._filas_boveda), column=columna, padx=3, pady=1, sticky="ew")
+                etiqueta = ctk.CTkLabel(marco, text="", height=24, text_color=th.TEXTO,
+                                        font=(th.FUENTE, th.TAM_NOTA, "bold"), wraplength=185)
+                etiqueta.pack(padx=9, pady=2)
+                fila.append(etiqueta)
+            self._filas_boveda.append(fila)
+        for i, fila in enumerate(self._filas_boveda):
+            for j, etiqueta in enumerate(fila):
+                if i < len(periodos):
+                    etiqueta.configure(text=periodos[i][j])
+                    etiqueta.master.grid()
+                else:
+                    etiqueta.master.grid_remove()
+
     def _procesar_cola_tabla(self) -> None:
         self._tabla_poll_after = None
         try:
@@ -1815,6 +1830,7 @@ class PantallaAdministracion(ctk.CTkFrame):
                 anterior = self._pagina_actual
                 if anterior and (anterior.consulta.cliente, anterior.consulta.clave) != (datos.consulta.cliente, datos.consulta.clave):
                     self._tabla.selection_remove()
+                self._mostrar_periodos_boveda(datos.boveda)
                 self._pagina_actual = datos
                 self._pagina_version = token
                 self._tabla.presentar_pagina(datos.filas, datos.pagina, datos.total)

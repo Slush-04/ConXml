@@ -28,7 +28,7 @@ def interfaz(tmp_path, monkeypatch):
     # Mapear la ventana con eventos normales antes de cualquier medida idle.
     root.update()
     # Las pantallas de administración se crean al abrirse por primera vez.
-    for clave in ("admin40", "pagos", "nomina"):
+    for clave in ("admin40", "cotejo", "pagos", "nomina"):
         app._crear_pantalla(clave)
     yield root, app
     root.destroy()
@@ -43,17 +43,18 @@ def test_controles_no_desbordan_sus_paneles(interfaz, tamano):
     # En Tk 9/macOS, solo vaciar los eventos idle puede atascar el layout.
     root.update()
     app.aplicar_responsive(*tamano)
-    for clave in ("clientes", "boveda", "descargas", "admin40", "pagos", "nomina", "ajustes"):
+    for clave in ("clientes", "boveda", "descargas", "admin40", "cotejo", "pagos", "nomina", "ajustes"):
         pantalla = app._pantallas[clave]
         # Evita cargar datos y abrir avisos: aquí importa la geometría.
         for otra in app._pantallas.values():
-            otra.place_forget()
+            if otra is not None:
+                otra.place_forget()
         pantalla.place(relwidth=1, relheight=1)
         root.update()
         def verificar(widget):
             for hijo in widget.winfo_children():
                 if isinstance(hijo, (ctk.CTkButton, ctk.CTkEntry, ctk.CTkComboBox, ctk.CTkCheckBox)) and hijo.winfo_viewable():
-                    if clave in ("clientes", "boveda", "admin40", "pagos", "nomina"):
+                    if clave in ("clientes", "boveda", "admin40", "cotejo", "pagos", "nomina"):
                         assert hijo.winfo_rooty() + hijo.winfo_height() <= root.winfo_rooty() + root.winfo_height(), (clave, hijo, "fuera de la ventana")
                     assert hijo.winfo_x() >= -1, (clave, hijo)
                     assert hijo.winfo_x() + hijo.winfo_width() <= widget.winfo_width() + 2, (clave, hijo, widget.winfo_width())

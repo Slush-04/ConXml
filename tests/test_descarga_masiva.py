@@ -145,3 +145,19 @@ def test_autenticacion_envia_soapaction_y_lee_token(fiel):
         return response
     sat = ClienteDescargaSAT(fiel, session=SimpleNamespace(post=post))
     assert sat.autenticar() == "token-ficticio"
+
+
+@pytest.mark.parametrize("direccion", ["Emitidos","Recibidos"])
+def test_solicitud_metadata_con_cancelados(fiel, direccion):
+    sat = ClienteDescargaSAT(fiel, session=SimpleNamespace())
+    sat.autenticar = lambda: "simulado"
+    def post(url, action, xml, token):
+        root = etree.fromstring(xml)
+        verificar_firma(root, fiel)
+        solicitud = root.find(f".//{{{SAT_NS}}}solicitud")
+        assert solicitud.get("TipoSolicitud") == "Metadata"
+        assert solicitud.get("EstadoComprobante") is None
+        assert b"PRIVATE KEY" not in xml
+        return etree.fromstring(b'<Respuesta IdSolicitud="M1"/>')
+    sat._post = post
+    assert sat.solicitar(FiltroDescarga(fiel.rfc,direccion,date(2024,2,1),date(2024,2,29),metadatos=True)).id_solicitud=="M1"

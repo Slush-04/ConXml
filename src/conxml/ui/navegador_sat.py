@@ -30,7 +30,7 @@ class NavegadorSAT(ctk.CTkToplevel):
         self.desplazamiento = 0
         barra = ctk.CTkFrame(self, fg_color=th.SIDEBAR_FONDO)
         barra.grid(row=0, column=0, columnspan=2, sticky="ew")
-        self.nombre = ctk.CTkLabel(barra, text="SAT · Automático visible", text_color="white",
+        self.nombre = ctk.CTkLabel(barra, text="SAT · Automático visible", text_color=th.SIDEBAR_TEXTO_ACTIVO,
                                   font=(th.FUENTE, 16, "bold"))
         self.nombre.pack(side="left", padx=16, pady=12)
         self.parar = BotonSecundario(barra, "Detener", self._parar)
@@ -112,7 +112,7 @@ class NavegadorSAT(ctk.CTkToplevel):
         self.detener()
         self.pausa.clear()
         self.parar.configure(state="disabled")
-        self.informar("Deteniendo el lote…")
+        self.informar("Deteniendo el trámite…")
 
     def _cerrar(self):
         if self.finalizado:

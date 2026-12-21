@@ -45,8 +45,8 @@ class TablaVisor(tk.Frame):
             show_default_header_for_empty=False,
             default_row_height=27, default_header_height=30,
             header_align='center', align='center', table_wrap='', header_wrap='', allow_cell_overflow=False,
-            show_vertical_grid=True, table_grid_fg='#E4EAF1',
-            header_grid_fg='#DDE5EF', header_border_fg='#DDE5EF',
+            show_vertical_grid=True, table_grid_fg=th.BORDE_SUAVE,
+            header_grid_fg=th.BORDE, header_border_fg=th.BORDE,
             display_selected_fg_over_highlights=False,
             table_selected_cells_bg=th.PRIMARIO_FONDO,
             table_selected_cells_fg=th.PRIMARIO_TEXTO,
@@ -57,12 +57,20 @@ class TablaVisor(tk.Frame):
             table_selected_columns_fg=th.PRIMARIO_TEXTO,
             header_selected_columns_bg=th.PRIMARIO_FONDO,
             header_selected_columns_fg=th.PRIMARIO_TEXTO,
-            font=('Arial', th.TAM_TABLA, 'normal'),
-            header_font=('Arial', th.TAM_TABLA, 'bold'),
-            table_bg=th.FONDO_TABLA, table_fg='#263246',
-            header_bg='#E9EEF5', header_fg='#33465E',
+            font=(th.FUENTE, th.TAM_TABLA, 'normal'),
+            header_font=(th.FUENTE, th.TAM_TABLA, 'bold'),
+            table_bg=th.FONDO_TABLA, table_fg=th.TEXTO,
+            header_bg=th.FONDO_TABLA, header_fg=th.TEXTO_SECUNDARIO,
             index_bg=th.FONDO_ENTRADA, index_fg=th.TEXTO,
-            alternate_color='#F4F7FA',
+            **{
+                f"{eje}_scroll_{opcion}": valor
+                for eje in ("horizontal", "vertical")
+                for opcion, valor in {
+                    "troughcolor": th.FONDO_ENTRADA, "borderwidth": 0, "relief": "flat",
+                    "not_active_bg": th.SCROLL_THUMB, "active_bg": th.SCROLL_THUMB_HOVER,
+                    "pressed_bg": th.TEXTO_SECUNDARIO, "not_active_fg": th.TEXTO_SECUNDARIO,
+                }.items()
+            },
         )
         # Margen para el redondeo acumulado de caracteres en pantallas Retina.
         tabla = self.sheet.MT
@@ -96,7 +104,7 @@ class TablaVisor(tk.Frame):
         estilo_boton = dict(width=96, height=28, corner_radius=6,
                             fg_color=th.FONDO_TABLA, hover_color=th.PRIMARIO_FONDO,
                             text_color=th.TEXTO, text_color_disabled=th.TEXTO_DISABLED,
-                            border_width=1, border_color=th.BORDE,
+                            border_width=1, border_color=th.BORDE_CONTROL,
                             font=(th.FUENTE, th.TAM_NOTA))
         self._anterior = ctk.CTkButton(barra, text='‹ Anterior',
                                      command=lambda: self.cambiar_pagina(-1), **estilo_boton)

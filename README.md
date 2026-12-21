@@ -35,7 +35,7 @@ un [archivo externo recuperable](docs/orden-carpetas.md).
 
 ## Desarrollo local
 
-Requiere Python 3.10 o posterior. Desde una copia autorizada del repositorio:
+Requiere Python 3.11 o posterior para usar Pillow 13. Desde una copia autorizada del repositorio:
 
 ```sh
 python3 -m venv .venv

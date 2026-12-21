@@ -62,6 +62,7 @@ COLUMNAS = {
         'ret_iva_16',
         'no_cert_sat',
         'no_cert_emisor',
+        'cotejo',
         'ruta',
     ),
     'nomina': (
@@ -274,6 +275,7 @@ def cfdi40(fila):
         _retencion_por_tasa(retenciones, '002', '0.16'),
         fila['no_certificado_sat'] or '',
         fila['no_certificado_emisor'] or '',
+        fila['cotejo'] if 'cotejo' in fila.keys() else 'Sin revisar',
         fila['ruta'],
     )
 
@@ -483,6 +485,7 @@ def pagos(rep, pago, extra):
 EXPRESIONES = {
     'cfdi40': {
         'verificado': "''",
+        'cotejo': '{cotejo}',
         'estatus': "COALESCE(NULLIF(c.estatus,''),'Sin validar')",
         'es_cancelable': "COALESCE(NULLIF(c.es_cancelable,''),'')",
         'estatus_cancelacion': "COALESCE(NULLIF(c.estatus_cancelacion,''),'')",

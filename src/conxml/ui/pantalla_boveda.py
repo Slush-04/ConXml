@@ -100,6 +100,7 @@ class PantallaBoveda(ctk.CTkFrame):
         self._combo_mes.pack(side="left")
         filtros.agregar(grupo)
         filtros.agregar(BotonSecundario(filtros, "Carpeta e.firma", self._abrir_firma))
+        filtros.agregar(BotonSecundario(filtros, "Conciliación SAT", lambda: self.app.navegar("cotejo")))
         self._mes.trace_add("write", self._resumir_meses)
 
         lista = PanelCard(contenedor)
@@ -116,7 +117,7 @@ class PantallaBoveda(ctk.CTkFrame):
         marco.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16)); marco.rowconfigure(0, weight=1); marco.columnconfigure(0, weight=1)
         self._tabla = TablaVisor(marco, columns=("direccion", "anio", "mes", "archivo"),
                                  paginacion_automatica=True)
-        for clave, titulo, ancho in (("direccion", "Tipo", 100), ("anio", "Año", 70), ("mes", "Mes", 70), ("archivo", "Archivo XML", 280)):
+        for clave, titulo, ancho in (("direccion", "Tipo", 100), ("anio", "Año", 70), ("mes", "Mes", 120), ("archivo", "Archivo XML", 280)):
             self._tabla.heading(clave, text=titulo); self._tabla.column(clave, width=ancho, anchor="w")
         self._tabla.sheet.set_options(empty_horizontal=0)
         self._tabla.sheet.MT.bind("<Configure>", self._ajustar_archivo, add="+")
@@ -318,7 +319,7 @@ class PantallaBoveda(ctk.CTkFrame):
         ctk.CTkCheckBox(
             contenido, text="No volver a mostrar estas instrucciones",
             variable=no_mostrar, fg_color=th.PRIMARIO, hover_color=th.PRIMARIO_HOVER,
-            border_color=th.BORDE, text_color=th.TEXTO, font=(th.FUENTE, th.TAM_BODY),
+            border_color=th.BORDE_CASILLA, text_color=th.TEXTO, font=(th.FUENTE, th.TAM_BODY),
         ).pack(anchor="w")
         acciones = ctk.CTkFrame(contenido, fg_color="transparent")
         acciones.pack(fill="x", pady=(18, 0))
@@ -375,8 +376,7 @@ class PantallaBoveda(ctk.CTkFrame):
 
     def _elegir_meses(self) -> None:
         if self._menu_meses is not None:
-            self._menu_meses.destroy()
-            self._menu_meses = None
+            self._cerrar_meses()
             return
         raiz = self.winfo_toplevel()
         menu = self._menu_meses = ctk.CTkFrame(
@@ -386,11 +386,17 @@ class PantallaBoveda(ctk.CTkFrame):
         opciones = {}
 
         def cerrar(_evento=None):
+            tk.Misc.unbind(raiz, "<ButtonPress-1>", enlace)
             self._menu_meses = None
             menu.destroy()
             boton.focus_set()
 
         def clic_fuera(evento):
+            if self._menu_meses is not menu:
+                return
+            if (0 <= evento.x_root - boton.winfo_rootx() < boton.winfo_width()
+                    and 0 <= evento.y_root - boton.winfo_rooty() < boton.winfo_height()):
+                return
             x = evento.x_root - menu.winfo_rootx()
             y = evento.y_root - menu.winfo_rooty()
             if not (0 <= x < menu.winfo_width() and 0 <= y < menu.winfo_height()):
@@ -425,8 +431,8 @@ class PantallaBoveda(ctk.CTkFrame):
         tk.Place.place(menu, x=max(0, min(x, raiz.winfo_width() - ancho)), y=max(0, min(y, raiz.winfo_height() - alto)))
         menu.lift()
         tk.Misc.bind(menu, "<Escape>", cerrar)
-        tk.Misc.bind(menu, "<ButtonPress-1>", clic_fuera)
-        menu.grab_set()
+        self._cerrar_meses = cerrar
+        enlace = tk.Misc.bind(raiz, "<ButtonPress-1>", clic_fuera, add="+")
         menu.focus_set()
 
     def _actualizar_estado_filtros(self) -> None:
@@ -509,14 +515,18 @@ class PantallaBoveda(ctk.CTkFrame):
         if externo:
             return ("Carpeta", "—", "—", archivo.name)
         partes = archivo.parts
+        mes = archivo.parent.name
+        numero = mes.split(".", 1)[0].split("-", 1)[0]
+        if numero.isdecimal() and 1 <= int(numero) <= 12:
+            mes = MESES_LARGOS[int(numero) - 1]
         if len(partes) >= 4 and partes[-3] in ("Emitidas", "Recibidas"):
-            return (partes[-3], partes[-4], partes[-2], archivo.name)
+            return (partes[-3], partes[-4], mes, archivo.name)
         if len(partes) >= 2 and partes[-2].isdigit() and len(partes[-2]) == 4:
             direccion = next((p for p in reversed(partes[:-2]) if p in ("Emitidos", "Recibidos")), "—")
             return (direccion, partes[-2], "—", archivo.name)
         if len(partes) >= 3 and partes[-3].isdigit() and len(partes[-3]) == 4:
             direccion = next((p for p in reversed(partes[:-3]) if p in ("Emitidos", "Recibidos")), "—")
-            return (direccion, partes[-3], etiqueta_mes(partes[-2]), archivo.name)
+            return (direccion, partes[-3], mes, archivo.name)
         return ("—", "—", "—", archivo.name)
 
     def _cargar_seleccion(self) -> None:

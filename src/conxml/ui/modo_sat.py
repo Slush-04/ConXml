@@ -1,4 +1,4 @@
-"""Selector compartido por las fichas y la cola de trámites."""
+"""Selector de descarga para el cliente activo."""
 import customtkinter as ctk
 
 from conxml.ui import theme as th
@@ -18,10 +18,7 @@ class ModoSAT(PanelCard):
                                   font=(th.FUENTE, 14, "bold")))
         self.selector = barra.agregar(ctk.CTkSegmentedButton(
             barra, values=[AUTO, SEMI], height=34, command=self.elegir,
-            font=(th.FUENTE, 13, "bold"), fg_color=th.BORDE,
-            unselected_color=th.TEXTO_SECUNDARIO, unselected_hover_color=th.TEXTO,
-            selected_color=th.PRIMARIO, selected_hover_color=th.PRIMARIO_HOVER,
-            text_color="white"))
+            font=(th.FUENTE, th.TAM_BODY, "bold")))
         self.ayuda = ctk.CTkLabel(self, text="", anchor="w", justify="left", text_color=th.TEXTO_SECUNDARIO)
         self.ayuda.pack(fill="x", padx=16, pady=(0, 10))
         texto_adaptable(self.ayuda, self, 36)

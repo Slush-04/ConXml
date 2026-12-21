@@ -43,6 +43,18 @@ def request_json(url, path, payload=None, token=None, *, limit=MAX_RESPONSE):
                 retry = response.headers.get('Retry-After', '')
                 seconds = int(retry) if retry.isdigit() else 300
                 raise RetryLater(max(60, seconds))
+            # El servicio v1 anterior a los avisos rechaza campos adicionales.
+            # Reintentar una sola vez, sin alterar la identidad ni el permiso firmado.
+            if (response.status_code == 400 and path in ('/v1/activate', '/v1/check-in')
+                    and payload and 'controls' in payload):
+                error = bytearray()
+                for chunk in response.iter_content(512):
+                    error.extend(chunk)
+                    if len(error) > 1024:
+                        raise LicenseError('Respuesta de error demasiado grande.')
+                if json.loads(error) == {'error': 'invalid_request'}:
+                    legacy = {k: v for k, v in payload.items() if k != 'controls'}
+                    return request_json(url, path, legacy, token, limit=limit)
             if response.status_code not in (200, 201):
                 raise LicenseError('El servicio no aceptó la solicitud. Revisa la credencial o intenta más tarde.')
             raw = bytearray()
@@ -212,7 +224,12 @@ class LicenseClient:
 
     def _persist(self):
         try:
-            self.vault.set_password(SERVICE, 'installation', json.dumps(self.record))
+            valor = json.dumps(self.record)
+            if platform.system() == 'Darwin' and self.vault is keyring:
+                from conxml.llavero_macos import guardar
+                guardar(SERVICE, 'installation', valor)
+            else:
+                self.vault.set_password(SERVICE, 'installation', valor)
         except Exception:
             self.broken = True
             self.anchor = None

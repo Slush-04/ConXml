@@ -188,9 +188,14 @@ def test_filtros_de_boveda_cargan_los_tres_visores_y_conservan_cliente(tmp_path,
         boveda._actualizar_lista()
         esperar(root, lambda: not boveda._trabajos_carga and boveda._lote_lista is None)
         assert len(boveda._archivos_actuales) == 2
+        for clave in modos:
+            assert app._pantallas[clave]._periodos_boveda == (
+                ("Emitidas", "Febrero", "2024"), ("Emitidas", "Julio", "2026"))
         assert app._pantallas["nomina"]._uuids_visibles() == {UUIDS["nomina_basica.xml"]}
         boveda._cargar_seleccion()
         esperar(root, visores_listos)
+        for clave in modos:
+            assert app._pantallas[clave]._periodos_boveda == (("Emitidas", "Febrero", "2024"),)
         assert not app._pantallas["nomina"]._uuids_visibles()
         assert app._pantallas["admin40"]._uuids_visibles() == {UUIDS["ingreso_iva.xml"]}
         with Catalogo(app.db_path) as cat:
@@ -198,6 +203,11 @@ def test_filtros_de_boveda_cargan_los_tres_visores_y_conservan_cliente(tmp_path,
 
         # Combinar meses no consecutivos vuelve a incluir la nómina.
         boveda._anio.set("Todos")
+        boveda._combo_mes.invoke()
+        assert boveda._menu_meses is not None
+        boveda._combo_mes.invoke()
+        assert boveda._menu_meses is None
+        assert boveda._meses_elegidos() == {"02"}
         boveda._combo_mes.invoke()
         dialogo = boveda._menu_meses
         root.update_idletasks()
@@ -251,3 +261,23 @@ def test_septiembre_y_octubre_respetan_anio_y_origen(tmp_path, monkeypatch):
         shutil.copy2(FIXTURES / "ingreso_iva.xml", carpeta / f"{mes}.xml")
     archivos = seleccionar_xmls(Config(), "A", "Emitidos", "2026", frozenset({"09", "10"}))
     assert [p.name for p in archivos] == ["09.xml", "10.xml"]
+
+
+@pytest.mark.parametrize("ruta", ["Emitidos/2026/09/a.xml", "2026/Emitidas/9. Septiembre/a.xml"])
+def test_mes_completo_en_boveda(ruta):
+    fila = PantallaBoveda._fila_archivo(None, Path(ruta), externo=False)
+    assert fila[2] == "Septiembre"
+
+
+def test_etiquetas_meses_no_consecutivos(carga):
+    from conxml.catalog.visor import ConsultaVisor, LectorVisor
+
+    app, cargar = carga
+    cargar(NOMBRES)
+    with Catalogo(app.db_path) as cat:
+        cat.conn.execute("UPDATE comprobantes SET fecha = '2026-11-01T12:00:00'")
+        cat.conn.execute("UPDATE comprobantes SET fecha = '2026-09-01T12:00:00' WHERE uuid = ?",
+                         (UUIDS["ingreso_iva.xml"],))
+        for modo in ("cfdi40", "pagos", "nomina"):
+            pagina = LectorVisor(cat, ConsultaVisor("A", modo)).pagina()
+            assert pagina.boveda == (("Emitidas", "Sep-Nov", "2026"),)

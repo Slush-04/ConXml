@@ -95,7 +95,7 @@ def test_monitor(config):
     assert any(v.estado == "Revisar" for v in vencimientos.revisar(config, CLIENTES))
 
 
-def test_menu_automatico(config):
+def test_menu_automatico(config, monkeypatch):
     import customtkinter as ctk
     from conxml.ui.app import ConXmlApp
     with Catalogo(config.db_path) as db:
@@ -112,26 +112,30 @@ def test_menu_automatico(config):
         pdf(control.entrada / "dos.pdf", OTRO, "Acuse de recibo")
         (control.entrada / "uno.cer").write_bytes(cer(10))
         (control.entrada / "ignorar.key").write_bytes(b"ignorar")
-        app._botones["expediente"].invoke()
+        assert "expediente" not in app._botones
         limite = time.monotonic() + 15
         while len(control.resultados) < 2 and time.monotonic() < limite:
             ventana.update()
             time.sleep(0.02)
         assert len(control.resultados) == 2
-        assert len(app._pantalla_actual.objetos) == 1
+        assert len(expediente.listar(config, "a", RFC)) == 1
         assert app.avisos_fiscales["vencimientos"] == 1
         app._botones["vencimientos"].invoke()
         ventana.update()
         panel = app._pantalla_actual
         assert len(panel.objetos) == 2
         panel.tabla.focus(next(iter(panel.objetos)))
+        panel.seleccion()
+        abiertas = []
+        monkeypatch.setattr(panel, "_abrir", abiertas.append)
+        panel.boton_carpeta.invoke()
+        assert abiertas == [panel.elegido().ruta.parent]
         panel.marcar("CSD")
         assert control.vigencias[0].tipo == "CSD"
         panel.cambiar_plazo("7 días")
         assert app.avisos_fiscales["vencimientos"] == 0
         app.seleccionar_cliente("b")
-        app.navegar("expediente")
-        assert next(iter(app._pantalla_actual.objetos.values())).categoria == "acuses"
+        assert expediente.listar(config, "b", OTRO)[0].categoria == "acuses"
     finally:
         ventana.destroy()
 

@@ -62,13 +62,16 @@ class LicenseView:
         self.retry.configure(state='disabled')
         self.status.configure(text='Validando licencia…')
 
+        # Capturar solo servicios y datos. Retener self puede destruir Tk en este hilo.
+        client, salida = self.client, self.events
+
         def work():
             try:
-                self.client.sync(code)
-                self.events.put(None)
+                client.sync(code)
+                salida.put(None)
             except LicenseError as exc:
-                self.events.put(str(exc))
-        threading.Thread(target=work, daemon=True).start()
+                salida.put(str(exc))
+        threading.Thread(target=work, daemon=True, name="conxml-license").start()
 
     def poll(self):
         if not self.root.winfo_exists():

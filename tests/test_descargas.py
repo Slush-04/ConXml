@@ -47,3 +47,13 @@ def test_configuracion_guardado_persiste_y_separa_carpetas(tmp_path, monkeypatch
         assert ajustes._carpeta_sat.get() == str(tmp_path / "zip")
     finally:
         raiz.destroy()
+
+
+def test_abrir_boveda_configurada(tmp_path, monkeypatch):
+    carpeta = tmp_path / "xml"
+    abiertas = []
+    monkeypatch.setattr("conxml.ui.pantalla_descargas.Config", lambda: SimpleNamespace(carpeta_boveda=carpeta))
+    monkeypatch.setattr("conxml.ui.pantalla_descargas.abrir_local", abiertas.append)
+    PantallaDescargas._abrir_boveda(None)
+    assert carpeta.is_dir()
+    assert abiertas == [carpeta]

@@ -146,85 +146,33 @@ def test_autorizacion_y_cancelacion(config, fiel, monkeypatch):
     assert llamadas == [('opinion', RFC)]
 
 
-def test_pantalla_cola(config, monkeypatch):
+def test_descarga_individual(config, monkeypatch):
     import customtkinter as ctk
     from conxml.ui.app import ConXmlApp
+    from conxml.ui import pantalla_servicios
     try:
         raiz = ctk.CTk()
     except tk.TclError:
-        pytest.skip('Sin pantalla')
+        pytest.skip("Sin pantalla")
     try:
-        app = ConXmlApp(raiz, cliente_actual='a')
-        app.navegar("opinion")
-        from conxml.ui.modo_sat import AUTO, SEMI
-        assert app._pantalla_actual.modo.selector.get() == SEMI
-        app._pantalla_actual._cola()
-        pantalla = app._pantalla_actual
-        assert pantalla._tramites() == ['opinion']
-        assert not pantalla.modo.automatica
-        pantalla.modo.elegir(AUTO)
-        pantalla.opciones['constancia'].select()
-        pantalla._todos()
-        pantalla.visible.select()
-        cola_ui = []
-        def ejecutar(trabajo, recibir, texto):
-            cola_ui.append((trabajo, recibir))
-            return True
-        app.ejecutar = ejecutar
+        app = ConXmlApp(raiz, cliente_actual="a")
+        assert not {"cola_sat", "expediente"} & app._botones.keys()
+        monkeypatch.setattr(pantalla_servicios, "archivos_guardados", lambda *args: True)
+        monkeypatch.setattr(pantalla_servicios.simpledialog, "askstring", lambda *a, **k: PASSWORD)
+        def consultar(cfg, sol, cancelar, clave, vista):
+            assert sol.cliente == "a" and sol.rfc == RFC and clave == PASSWORD
+            return portal.ResultadoPortal("ok", documento(RFC, sol.servicio))
+        monkeypatch.setattr(cola, "consultar", consultar)
         app._ocupada = False
-        assert len(pantalla._seleccion()) == 2
-        def consultar(cfg, solicitud, *args):
-            return portal.ResultadoPortal('ok', documento(solicitud.rfc, solicitud.servicio))
-        monkeypatch.setattr(cola, 'consultar', consultar)
-        from conxml.ui import pantalla_cola
-        preguntas = []
-        monkeypatch.setattr(pantalla_cola, "archivos_guardados", lambda *args: True)
-        monkeypatch.setattr(pantalla_cola.simpledialog, "askstring", lambda *a, **k: preguntas.append(a[0]) or PASSWORD)
-        pantalla.iniciar()
-        while cola_ui:
-            trabajo, recibir = cola_ui.pop(0)
-            recibir(trabajo())
-        assert len(preguntas) == 4
-        assert pantalla.vista.finalizado
-        assert "4 de 4" in pantalla.vista.bitacora.get("1.0", "end")
-        assert len(pantalla.estados) == 4
-        assert set(pantalla.estados.values()) == {'Archivado'}
-        assert len(listar(config, 'a', RFC)) == len(listar(config, 'b', OTRO)) == 2
-        pantalla.iniciar()
-        pantalla._detener()
-        trabajo, recibir = cola_ui.pop()
-        recibir(trabajo())
-        assert not cola_ui and not pantalla.activa
-        assert set(pantalla.estados.values()) == {'Detenido'}
-
-        intentos = []
-        def fallo(cfg, solicitud, *args):
-            intentos.append(solicitud.rfc)
-            if solicitud.rfc == RFC:
-                return portal.ResultadoPortal("HTTP 500", fallo_acceso=True)
-            return consultar(cfg, solicitud, *args)
-        monkeypatch.setattr(cola, "consultar", fallo)
-        pantalla.iniciar()
-        while cola_ui:
-            trabajo, recibir = cola_ui.pop(0)
-            recibir(trabajo())
-        assert intentos.count(RFC) == 1
-        assert intentos.count(OTRO) == 2
-        assert sum(e.startswith("Omitido") for e in pantalla.estados.values()) == 1
-        preguntas.clear()
-        pantalla.modo.elegir(SEMI)
-        asistidas = []
-        def simular(servicio, rfc, **kwargs):
-            assert not kwargs.get("fiel")
-            asistidas.append((servicio, rfc))
-            return portal.ResultadoPortal("ok", documento(rfc, servicio))
-        monkeypatch.setattr(portal, "solicitar", simular)
-        pantalla.iniciar()
-        while cola_ui:
-            trabajo, recibir = cola_ui.pop(0)
-            recibir(trabajo())
-        assert not preguntas and len(set(asistidas)) == 4
-        assert pantalla.progreso.get() == 1
+        app.ejecutar = lambda fn, recibir, texto: recibir(fn()) or True
+        for servicio in ("opinion", "constancia"):
+            app.navegar(servicio)
+            panel = app._pantalla_actual
+            panel._descargar()
+            assert app._pantalla_actual is panel
+            assert len(list(panel.ruta.glob("*.pdf"))) == 1
+        assert len(listar(config, "a", RFC)) == 2
+        assert not listar(config, "b", OTRO)
     finally:
         raiz.destroy()
 
