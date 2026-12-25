@@ -12,8 +12,29 @@ if (-not (Test-Path $py)) {
 if ($LASTEXITCODE -ne 0) { throw "No se instalaron las dependencias." }
 & $py scripts/release_version.py --check
 if ($LASTEXITCODE -ne 0) { throw "Versiones inconsistentes." }
-& $py -m pytest
-if ($LASTEXITCODE -ne 0) { throw "Fallaron las pruebas." }
+$pytestArgs = @()
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    $report = Join-Path $env:RUNNER_TEMP "conxml-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.xml"
+    $pytestArgs += "--junitxml=$report"
+}
+& $py -m pytest @pytestArgs
+if ($LASTEXITCODE -ne 0) {
+    if ($env:GITHUB_ACTIONS -eq 'true') {
+        # Solo publicar identificadores de módulos, nunca mensajes ni datos de las pruebas.
+        Write-Host "::error::ConXml:pytest"
+        if (Test-Path -LiteralPath $report) {
+            [xml]$results = Get-Content -LiteralPath $report -Raw -Encoding utf8
+            $failed = $results.SelectNodes('//testcase[failure or error]')
+            $modules = $failed | ForEach-Object {
+                if ($_.classname -match '(?:^|\.)(test_[a-zA-Z0-9_]+)(?:\.|$)') { $Matches[1] }
+            } | Sort-Object -Unique | Select-Object -First 5
+            foreach ($module in $modules) {
+                Write-Host "::error::ConXml:pytest:$module"
+            }
+        }
+    }
+    throw "Fallaron las pruebas."
+}
 & "$PSScriptRoot\build_exe.ps1"
 $version = & $py -c 'from conxml import __version__; print(__version__)'
 

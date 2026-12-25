@@ -23,6 +23,8 @@ ZONA = ZoneInfo('America/Merida')
 @pytest.fixture
 def config(tmp_path, monkeypatch):
     monkeypatch.setenv('CONXML_DATA_DIR', str(tmp_path))
+    # Los calendarios y los instantes de estas pruebas se expresan en hora de Mérida.
+    monkeypatch.setattr('conxml.sat.periodicas.get_localzone', lambda: ZONA)
     config = Config()
     with Catalogo(config.db_path) as cat:
         cat.crear_cliente('C1', 'Cliente', 'EKU9003173C9')
@@ -251,9 +253,8 @@ def test_seleccion_sat_es_fila_e_icono_accion(tmp_path, monkeypatch):
         root.destroy()
 
 
-def test_plan_anterior_adopta_zona_y_horarios_nuevos(config, monkeypatch):
+def test_plan_anterior_adopta_zona_y_horarios_nuevos(config):
     from conxml.sat import periodicas
-    monkeypatch.setattr(periodicas, 'get_localzone', lambda: ZONA)
     anterior = plan_activo()
     anterior.update(zona='UTC', dias_xml=7,
                     solicitar=dict(frecuencia='Semanal', cada=1, dia=4, hora='15:35'),

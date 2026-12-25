@@ -73,9 +73,9 @@ class PantallaResumen(ctk.CTkFrame):
         barra = BarraAdaptable(self._contenedor)
         barra.pack(fill="x", pady=(12, 8))
         self._btn_actualizar = barra.agregar(BotonSecundario(
-            barra, "Actualizar resumen", self.actualizar_metricas, image=icono("actualizar", th.TEXTO, 16)))
+            barra, "Actualizar resumen", self.actualizar_metricas, image=icono("actualizar", th.TEXTO, 16, master=barra)))
         barra.agregar(BotonSecundario(
-            barra, "Cambiar cliente", self.app.cambiar_cliente, image=icono("clientes", th.TEXTO, 16)))
+            barra, "Cambiar cliente", self.app.cambiar_cliente, image=icono("clientes", th.TEXTO, 16, master=barra)))
         self.botones.append(self._btn_actualizar)
         self._actualizado = self._texto(self._contenedor, "Selecciona un cliente para ver su catálogo.")
         self._actualizado.pack(fill="x", pady=(0, 12))
@@ -256,7 +256,7 @@ class PantallaResumen(ctk.CTkFrame):
         if accion:
             BotonPrimario(
                 tarjeta, accion, comando or (lambda: self.app.navegar(destino)),
-                image=icono(destino or "clientes", "#FFFFFF", 16),
+                image=icono(destino or "clientes", "#FFFFFF", 16, master=tarjeta),
             ).pack(anchor="w", padx=16, pady=(0, 12))
 
     def _presentar_estado(self, datos: dict) -> None:

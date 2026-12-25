@@ -13,12 +13,13 @@ from conxml.ui import theme as th
 
 
 @pytest.fixture
-def inicio(tmp_path):
+def inicio(tmp_path, request):
     th.configurar_ctk()
     try:
         root = ctk.CTk()
     except tk.TclError:
         pytest.skip("sin display disponible")
+    request.addfinalizer(root.destroy)
     errores = []
     root.report_callback_exception = lambda *args: errores.append(args)
     llamadas, rutas = [], []
@@ -34,7 +35,6 @@ def inicio(tmp_path):
     pantalla = PantallaResumen(root, app)
     pantalla.pack(fill="both", expand=True)
     yield root, pantalla, app, llamadas, rutas
-    root.destroy()
     assert not errores
 
 
