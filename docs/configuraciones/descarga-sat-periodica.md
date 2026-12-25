@@ -20,9 +20,11 @@ Los planes anteriores conservan su activación, filtros, frecuencia diaria o sem
 
 ## Revisión automática
 
+El plan comprueba si ya existe una solicitud del mismo cliente, RFC, dirección, tipo y fechas. Si está en trámite, terminada, recuperada o ya se dividió tras un rechazo 5002, evita enviar el mismo intervalo otra vez. Cuando se eligen ambas direcciones se revisa cada una por separado.
+
 Solo se consultan solicitudes periódicas pendientes del cliente. El intervalo de 1, 2 o 3 horas se cuenta desde el inicio del rango diario. Por ejemplo, cada 2 horas de 08:00 a 17:00 corresponde a las 08:00, 10:00, 12:00, 14:00 y 16:00. Si la solicitud se envía a las 17:30, se revisa desde las 08:00 del día siguiente.
 
-Cuando el SAT entrega los paquetes, ConXml descarga y organiza los XML en la bóveda por cliente, dirección, año y mes y los importa al catálogo. Al terminar todas las solicitudes, la revisión queda inactiva hasta que haya otra pendiente. El seguimiento manual se mantiene separado.
+Cuando el SAT entrega los paquetes, ConXml descarga y organiza los XML en la bóveda por cliente, dirección, año y mes y los importa al catálogo. Al terminar todas las solicitudes, la revisión queda inactiva hasta que haya otra pendiente. El seguimiento manual se mantiene separado. Los [tramos de una descarga rechazada con 5002](../descarga_xml.md#si-el-sat-rechaza-el-periodo-con-5002) heredan el seguimiento periódico. La búsqueda de REP posteriores al corte se configura desde [Descargas SAT](../descarga_xml.md#solicitar-el-periodo-y-añadir-rep-posteriores) en una operación manual.
 
 ## Con la aplicación cerrada
 
@@ -36,7 +38,7 @@ Cada horario queda registrado y un bloqueo entre procesos evita que la interfaz 
 
 La tabla selecciona filas completas y reparte sus columnas en el ancho disponible. Junto a **Respuesta SAT**, el icono de **Bajar** permite guardar el ZIP de la solicitud o extraer sus XML en una carpeta. Si aún no se entregaron paquetes, primero consulta el estado.
 
-Las solicitudes y su caché de paquetes están disponibles **14 días desde la creación de la solicitud**. Al vencer, se elimina la fila del historial y la copia temporal usada para Bajar. Los XML organizados en la bóveda y las copias exportadas a una carpeta elegida por el usuario se conservan. La limpieza ocurre en el ejecutor y al abrir Descargas SAT.
+Las solicitudes de descarga de XML y su caché de paquetes están disponibles **14 días desde la creación de la solicitud**. Al vencer, se elimina la fila del historial y la copia temporal usada para Bajar. Los XML organizados en la bóveda y las copias exportadas a una carpeta elegida por el usuario se conservan. La limpieza ocurre en el ejecutor y al abrir Descargas SAT.
 
 Si el SAT entregó varios paquetes, Guardar ZIP crea un archivo que contiene esos paquetes originales. Extraer XML separa los archivos en carpetas por paquete para evitar colisiones de nombres.
 

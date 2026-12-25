@@ -1,24 +1,13 @@
-# Columnas visibles en tablas (ocultar/mostrar columnas)
+# Columnas visibles en tablas
 
-Fecha: 2026-08-24
-Estado: Implementado en XML 4.0, Conciliación de Pagos (5 vistas) y Recibos de Nómina.
+## 1. Elegir qué mostrar
 
-## 1. Qué hace
+En **Facturas XML 4.0**, **Nóminas** o cualquiera de las cinco vistas de **Pagos-PPD**, abre **Columnas visibles**, elige los campos y pulsa **Aplicar**. Deja al menos uno marcado. El cambio se guarda por vista y se aplica al volver a abrirla.
 
-Cada tabla de la aplicación ofrece un botón **"⚙ Columnas"** que abre un
-diálogo con un checkbox por columna. El usuario elige qué columnas quiere ver;
-la selección:
-
-1. Se aplica de inmediato al `ttk.Treeview` (sin recargar datos).
-2. Se persiste en disco y se restaura automáticamente al reabrir el programa.
-3. Es independiente por tabla (y por vista, en Conciliación de Pagos).
-
-Reglas de diseño:
-
-- Siempre debe quedar **al menos una columna visible** (validado en el diálogo).
-- Las columnas ocultas conservan sus datos; solo se ocultan vía
-  `displaycolumns` del Treeview, así que exportar a Excel **no** se ve afectado.
-- `auto_ajustar_columnas` respeta las ocultas: mide únicamente las visibles.
+- **Ocultar columnas sin información** está activo por defecto. La consulta considera todas las páginas filtradas. El cero cuenta como dato. Si cambia el filtro, vuelven a mostrarse los campos con datos salvo los ocultos a mano.
+- Desactiva esa opción para ver los campos marcados aunque estén vacíos. Si el filtro automático ocultara todos los campos marcados, la tabla conserva la selección manual.
+- En facturas, **Impuestos locales** muestra los traslados locales menos las retenciones locales. Sin complemento, la celda queda vacía.
+- Ocultar una columna cambia la pantalla. El Excel de Pagos-PPD y Nóminas incluye las columnas definidas para el reporte, en el orden del visor.
 
 ## 2. Dónde vive el código
 
@@ -27,25 +16,21 @@ Reglas de diseño:
 | `src/conxml/ui/columnas.py` | Componente reutilizable completo (sin depender de pantallas). |
 | `src/conxml/ui/pantalla_admin.py` | Lo instancia para sus 3 modos y 5 vistas de pagos. |
 
-Dentro de `columnas.py`:
+El módulo `columnas.py` coordina la configuración y su aplicación a la tabla.
 
-- `cargar_ocultas(clave, base=None)` / `guardar_ocultas(clave, ocultas, base=None)`:
-  capa de persistencia JSON (tolerante a archivos corruptos).
-- `GestorColumnas`: une un `Treeview` + una clave de configuración + la
-  definición de columnas. Métodos: `aplicar()`, `abrir_dialogo(parent, al_aplicar)`,
-  `ocultas()`.
+- `cargar_ocultas(clave, base=None)` y `guardar_ocultas(clave, ocultas, base=None, *, ocultar_vacias=True)` leen y escriben las preferencias en JSON. La lectura tolera archivos dañados.
+- `GestorColumnas` asocia una `TablaVisor` con su clave de configuración y su definición de columnas. Sus métodos incluyen `aplicar()`, `abrir_dialogo(parent, al_aplicar)`, `ocultas()` y `actualizar_vacias(vacias)`. Este último recibe las claves vacías de la consulta completa.
 - `DialogoColumnas`: `CTkToplevel` modal con checkbox por columna y botones
   Todas / Ninguna / Aplicar / Cancelar.
 
 ## 3. Formato de las preferencias
 
-Ruta: `<carpeta de datos>/configuraciones/columnas_<clave>.json`
-(en desarrollo: `data/configuraciones/`; en el `.exe`: `data\configuraciones\`
-junto al ejecutable).
+Cada vista guarda un archivo `<carpeta de datos>/configuraciones/columnas_<clave>.json`. El arreglo `ocultas` contiene las claves que el usuario ocultó. La lista calculada para un filtro no se guarda ahí.
 
 ```json
 {
-  "ocultas": ["curp", "puesto"]
+  "ocultas": ["curp", "puesto"],
+  "ocultar_vacias": true
 }
 ```
 
@@ -53,24 +38,40 @@ Claves en uso hoy:
 
 | Clave | Tabla |
 | --- | --- |
-| `cfdi40` | Tabla de XML 4.0 |
-| `nomina` | Tabla de Recibos de Nómina |
-| `pagos_conciliacion` | Conciliación de Pagos, vista "Conciliación" |
-| `pagos_facturas_ppd` | Conciliación de Pagos, vista "Facturas PPD" |
-| `pagos_facturas_p` | Conciliación de Pagos, vista "Facturas P" |
-| `pagos_pagos` | Conciliación de Pagos, vista "Pagos" |
-| `pagos_doctos` | Conciliación de Pagos, vista "DoctosRelacionados" |
+| `cfdi40` | Tabla de Facturas XML 4.0 |
+| `nomina` | Tabla de Nóminas |
+| `pagos_conciliacion` | Pagos-PPD, vista "Conciliación" |
+| `pagos_facturas_ppd` | Pagos-PPD, vista "Facturas PPD" |
+| `pagos_facturas_p` | Pagos-PPD, vista "Facturas P" |
+| `pagos_pagos` | Pagos-PPD, vista "Pagos" |
+| `pagos_doctos` | Pagos-PPD, vista "Doctos relacionados" |
 
-Borrar el JSON restaura todas las columnas.
+Sin preferencias guardadas se muestran las columnas con datos. Para mostrar también las vacías, desactiva el filtro automático.
 
 ## 4. Cómo replicarlo en una tabla nueva (checklist)
 
-Las tablas nuevas también deben ajustar sus columnas al texto y conservar
-desplazamiento horizontal cuando la ventana no tenga espacio. Usa
+Las pantallas que usan `conxml.ui.tabla_visor.TablaVisor` comparten las siguientes reglas.
+El componente toma los colores y las fuentes de `theme.py`. Las filas miden
+27 px y los encabezados 30 px. La navegación aparece al superar 150 filas.
+Para cambiar estas medidas en toda la aplicación, edita las constantes de
+`TablaVisor`. El gestor de columnas es opcional.
+
+El visor centra los encabezados y todas las celdas, incluidos los importes.
+Reparte el ancho sobrante entre las columnas visibles, respeta los
+anchos ajustados a mano y limita la altura a las filas de la página actual.
+Si los datos exceden el espacio disponible, aparecen barras de desplazamiento.
+El trackpad permite moverse en ambos ejes a la vez. Con ratón, la rueda
+desplaza la tabla verticalmente y Mayús + rueda la desplaza horizontalmente.
+El visor agrupa los eventos pendientes y actualiza el encabezado junto con
+las celdas. Las pantallas que lo usan heredan estos gestos automáticamente.
+Para determinar los anchos iniciales según el texto, usa
 `conxml.ui.tablas.ajustar_columnas(tabla)` después de cargar filas para medir
-encabezados y contenido. Para cantidades, usa
-`conxml.ui.tablas.formato_monto(valor)`; presenta separador de miles, dos
-decimales y el prefijo `$ ` (por ejemplo, `$ 63,000.00`).
+encabezados y contenido.
+
+Inserta los importes como números. `TablaVisor` muestra `1000` como
+`$1,000.00` en columnas como `monto`, `subtotal` y `total`. Para otras claves,
+usa `tabla.column(clave, monetaria=True)`. Si una columna como `total` cuenta
+registros, usa `monetaria=False`. El formato solo cambia la presentación.
 
 1. **Define tus columnas** como lista de tuplas `(clave, encabezado, ancho)`:
 
@@ -81,10 +82,19 @@ decimales y el prefijo `$ ` (por ejemplo, `$ 63,000.00`).
    ]
    ```
 
-2. **Crea el Treeview** con `displaycolumns="#all"` y configura encabezados
-   con un método tipo `_configurar_columnas` que primero resetee
-   `displaycolumns` y luego asigne `columns`, `heading` y `column` (ver
-   `PantallaAdministracion._configurar_columnas`).
+2. **Crea la tabla con `TablaVisor`**. El componente aplica el tema, las alturas,
+   la selección, las barras de desplazamiento y la paginación automáticamente.
+   Para acciones sobre una sola fila, usa `seleccion_por_filas=True`.
+
+   ```python
+   from conxml.ui.tabla_visor import TablaVisor
+
+   self._tabla = TablaVisor(marco, columns=[c[0] for c in _MIS_COLUMNAS])
+   for clave, titulo, ancho in _MIS_COLUMNAS:
+       self._tabla.heading(clave, text=titulo)
+       self._tabla.column(clave, width=ancho)
+   self._tabla.grid(row=0, column=0, sticky="nsew")
+   ```
 
 3. **Instancia un gestor por tabla** (después de configurar las columnas):
 
@@ -98,6 +108,9 @@ decimales y el prefijo `$ ` (por ejemplo, `$ 63,000.00`).
    `PantallaAdministracion._gestor`):
 
    ```python
+   from conxml.ui.columnas import GestorColumnas
+   from conxml.ui.tablas import ajustar_columnas
+
    def _gestor(self) -> GestorColumnas:
        clave = "mi_tabla"
        gestor = self._gestores.get(clave)
@@ -110,11 +123,11 @@ decimales y el prefijo `$ ` (por ejemplo, `$ 63,000.00`).
 4. **Agrega el botón** en la barra de herramientas de la tabla:
 
    ```python
-   BotonSecundario(barra, "⚙ Columnas", self._abrir_columnas).pack(side="right")
+   BotonSecundario(barra, "Columnas visibles", self._abrir_columnas).pack(side="right")
 
    def _abrir_columnas(self) -> None:
        self._gestor().abrir_dialogo(
-           self, al_aplicar=lambda: auto_ajustar_columnas(self._tabla)
+           self, al_aplicar=lambda: ajustar_columnas(self._tabla)
        )
    ```
 
@@ -129,11 +142,29 @@ decimales y el prefijo `$ ` (por ejemplo, `$ 63,000.00`).
 
 - `displaycolumns` acepta una lista de claves visibles o `"#all"`.
   `GestorColumnas.aplicar()` hace fallback a `"#all"` si la lista queda vacía.
-- `auto_ajustar_columnas` (en `pantalla_admin.py`) lee `tabla["displaycolumns"]`
-  para medir solo columnas visibles; si copias esa función a otro módulo,
-  conserva ese comportamiento.
-- Al reconfigurar `columns` de un Treeview con `displaycolumns` previo, Tk
-  lanza error si las claves ya no existen: por eso `_configurar_columnas`
-  resetea `displaycolumns="#all"` **antes** de asignar `columns`.
+- `ajustar_columnas` mide solo las columnas visibles.
+- Al cambiar las columnas, `TablaVisor.configure(columns=...)` muestra todas
+  las columnas nuevas. Después aplica las preferencias de esa vista.
 - `DialogoColumnas` usa `transient` + `grab_set` diferido (`after(60, ...)`)
   para funcionar bien sobre CustomTkinter.
+
+## 6. Rendimiento del desplazamiento
+
+Durante el desplazamiento, `RenderTabla` conserva el texto y los fondos de las
+celdas que siguen visibles. Las filas y columnas entrantes se dibujan con
+`tksheet`. Al cambiar de página, selección, tamaño o columnas, la hoja vuelve
+a pintar la vista completa. Cada página mantiene su propia caché de hasta
+2,048 importes formateados.
+
+Para comprobar una actualización de `tksheet`, ejecuta desde la raíz del
+proyecto con el entorno de Python activo y una pantalla disponible.
+
+```sh
+python -m pytest -q tests/test_tabla_visor.py tests/test_scroll.py
+PYTHONPATH=src python scripts/benchmark_tabla.py
+```
+
+El ensayo usa datos sintéticos y mide 60 gestos por dirección. Compara las
+medianas con la misma área visible y en el mismo equipo. El tiempo del ciclo
+de Tk incluye el redibujado. La frecuencia del monitor y la latencia de un
+trackpad físico quedan fuera de la medición.

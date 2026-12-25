@@ -2,6 +2,12 @@
 
 En **Comprobantes → Reporte DIOT**, selecciona ejercicio y mes de pago y pulsa **Generar desde XML**. El borrador mensual cubre desde 2025. Usa Agregar para capturar extranjeros (05) con identificación, nombre y país del catálogo SAT o el proveedor global (15, operación 87). Verifica la procedencia de la agrupación con tu contador. Antes de generarlo, registra el RFC del cliente, importa sus XML recibidos y actualiza los estados de cancelación. Los ajustes se pierden al regenerar, cambiar de cliente o cerrar ConXml.
 
+## Antes de generar
+
+Si [Conciliación SAT](uso.md#conciliación-sat) registra diferencias o solicitudes pendientes de **Recibidos** para el mes, ConXml muestra un aviso y permite decidir si continuar. Revisa los casos señalados y la fecha del corte. Para un pago de un mes anterior al de emisión del REP, busca el complemento en [Pagos-PPD](configuraciones/vistas-conciliacion-de-pagos.md) por fecha de pago. Si falta, usa la [descarga complementaria](descarga_xml.md#solicitar-el-periodo-y-añadir-rep-posteriores).
+
+El [Visor fiscal SAT](uso.md#visor-fiscal-sat) ayuda a identificar qué UUID aportan a un importe y por qué se excluyeron otros. Sus filtros y reglas de inclusión difieren de los del borrador por proveedor. Antes de comparar, iguala el periodo, la dirección y el tipo de comprobante.
+
 ## Cómo conciliar el borrador
 
 - ConXml consulta los XML del cliente que lo identifican como receptor. Excluye cancelados según el estado local. Confirma vigencia, fecha y monto con tus registros contables y bancarios.

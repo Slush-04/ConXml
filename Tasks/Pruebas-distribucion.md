@@ -1,8 +1,27 @@
-# Pruebas previas a distribuir ConXml 0.2.32
+# Pruebas previas a distribuir ConXml
 
-**Decisión provisional — mantener el piloto en local con datos ficticios.** El código fuente y un instalador firmado son entregables distintos. La aprobación de un paquete requiere repetir las verificaciones sobre la versión concreta que se entregará. Véase el [tablero de lanzamiento](Lanzamiento.md).
+La [versión v0.3.0 de Windows](https://github.com/Slush-04/ConXml/releases/tag/v0.3.0) sirve como referencia para ensayar la actualización. Las fuentes declaran `0.2.32` incluso después de esa publicación. Identifica el paquete por versión compilada, commit, edición, plataforma y SHA-256. Consulta el [tablero de lanzamiento](Lanzamiento.md) y la [guía del piloto](Piloto.md).
+
+## Regresión de los cambios en desarrollo
+
+Estos escenarios quedan por documentar en la próxima candidata. Para los casos de red usa respuestas simuladas y datos sintéticos. Registra los ensayos con servicios reales por separado, indicando el entorno autorizado. Los archivos enlazados describen casos automatizados disponibles.
+
+| Área | Escenario y resultado esperado | Referencia |
+| --- | --- | --- |
+| Descargas SAT | Simular una solicitud principal y una complementaria para REP. Si falla la segunda, conservar el primer folio y reintentar solo el intervalo pendiente. Ante un 5002, comprobar que los tramos cubren todo el intervalo sin duplicarse. | [REP](../tests/test_solicitudes_rep.py) · [Seguimiento](../tests/test_seguimiento_sat.py) |
+| Conciliación mensual | Comparar ambas direcciones con XML faltantes, dañados y cancelados. Comprobar las acciones y el Excel filtrado. Una fuente manual deja la cobertura sin confirmar. Retomar un folio pendiente sin repetir el envío. | [Conciliación](../tests/test_conciliacion_sat.py) |
+| Visor fiscal anual | Revisar importes en MXN, UUID únicos y exclusiones por concepto. Comprobar que el plan de metadatos separa direcciones, omite meses futuros y detiene nuevos envíos al cambiar de cliente. | [Visor fiscal](../tests/test_visor_fiscal.py) |
+| Pagos-PPD | Aplicar un pago a varias facturas y filtrar por fecha de pago. Verificar las cinco hojas, la pestaña activa, el saldo de la última parcialidad y el resumen por cliente y moneda. | [Periodo](../tests/test_pagos_periodo.py) · [Excel](../tests/test_excel_pagos.py) |
+| Nóminas | Comprobar días pagados, identificadores con ceros iniciales, neto y diferencia con el CFDI. Aplicar un filtro en Excel y contrastar subtotales y filas visibles. | [Nóminas](../tests/test_nomina.py) |
+| Tablas | Usar más de 150 filas. Una columna con un cero o con datos solo en otra página sigue siendo visible. Verificar orden, selección y desplazamiento al cambiar de página o cliente. | [Consultas](../tests/test_visor_sql.py) · [Tabla](../tests/test_tabla_visor.py) · [Paginación](../tests/test_visor_paginado_ui.py) |
+| PDF | Verificar el desglose de impuestos locales y los UUID únicos de cada ZIP. Ensayar en macOS los ajustes de página y ancho, el porcentaje de zoom y el cambio de página. | [PDF](../tests/test_pdf.py) · [Vista previa](../tests/test_ui_pdf_local.py) |
+| Actualización | Confirmar que la barra lateral avisa de una versión compatible. Verificar notas, descarga, respaldo, reapertura y recuperación de una instalación fallida en el equipo de destino. | [Actualizador](../tests/test_updates.py) · [Instalador](../docs/instalador-actualizaciones.md) |
+
+Anota por caso el resultado observado, las omisiones y los pasos para reproducir cualquier diferencia. Distingue los resultados en fuentes de los obtenidos con el paquete instalado.
 
 ## Evidencia de la sesión del 19 de diciembre de 2026
+
+La decisión provisional de ese corte fue mantener el piloto local con datos ficticios. Los resultados, hallazgos y mediciones de esa sesión corresponden a las candidatas 0.2.32 identificadas en este registro.
 
 - Regresión en entorno limpio actualizado en macOS, 669 aprobadas, 16 omitidas y dos integraciones externas excluidas en 471,53 segundos. El caso omitido de PyInstaller pasó en el entorno local. Quedan 15 casos del actualizador que requieren PowerShell o Windows y dos integraciones de Buzón y consulta SAT. El cierre de Tk no se repitió en la segunda ejecución completa.
 - Se añadieron cuatro casos de integridad y concurrencia en [test_integridad_catalogo.py](../tests/test_integridad_catalogo.py) y cuatro casos de validación XML en [test_cfdi_seguridad.py](../tests/test_cfdi_seguridad.py).
@@ -80,6 +99,8 @@ python -m venv "$directorio/auditor"
 "$directorio/auditor/bin/python" -m pip install pip-audit
 "$directorio/auditor/bin/pip-audit" --disable-pip --no-deps -r "$directorio/paquetes.txt"
 ```
+
+## Antecedentes de la candidata 0.2.32 en macOS
 
 ### Piloto con licencia real en macOS
 

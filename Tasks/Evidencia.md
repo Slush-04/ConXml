@@ -1,5 +1,7 @@
 # Evidencia de preparación comercial
 
+Este registro conserva los resultados originales del primer corte. La [sesión del 19 de diciembre](Pruebas-distribucion.md#evidencia-de-la-sesión-del-19-de-diciembre-de-2026) tiene una muestra distinta y grupos que se solapan. Para evaluar los [cambios en desarrollo](../docs/cambios.md), utiliza la [matriz de regresión de la próxima candidata](Pruebas-distribucion.md#regresión-de-los-cambios-en-desarrollo) y registra sus resultados por separado.
+
 Corte del 12 de diciembre de 2026. Fuentes locales de ConXml 0.2.32 y ConXml-UpdateManager-main. Equipo macOS ARM64, Python 3.14.6. Las muestras fiscales son de prueba y los contratos de red se ejercitaron con claves efímeras. La ejecución se dividió en grupos para aislar procesos y cachés.
 
 | Grupo | Aprobadas | Evidencia |

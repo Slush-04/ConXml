@@ -2,6 +2,8 @@
 
 [Guía de operación y diseño](buzon-tributario.md). Marcar cada punto únicamente con evidencia. Usar datos ficticios en el repositorio.
 
+**Estado del piloto.** El panel de desarrollo ya consultó ambas bandejas vacías en una sesión real. Falta comprobar una cuenta con pendientes y el guardado desde el instalador. Los ensayos y sus límites se detallan [al final de esta lista](#prueba-del-botón-con-sesión-real-y-bandejas-sin-pendientes).
+
 ## Entrega inicial
 
 - [x] Incorporar el módulo en Servicios con acceso a la página oficial sin parámetros de cliente.
@@ -19,7 +21,7 @@
 Ejecutar desde la raíz con el entorno de desarrollo activo. La prueba gráfica requiere pantalla. La segunda orden realiza una petición pública al SAT.
 
 ```sh
-python -m pytest tests/test_buzon.py tests/test_servicios.py tests/test_portal_documentos.py -q
+python -m pytest tests/test_buzon.py tests/test_portal_buzon.py tests/test_lector_buzon.py tests/test_servicios.py tests/test_portal_documentos.py -q
 python -m pytest tests/test_buzon.py -m integration -q
 ```
 
@@ -65,8 +67,8 @@ No adjuntar HTML de sesiones reales, cookies, tokens, capturas identificables, l
 
 - [x] Comprobar en una sesión abierta que la vista de notificaciones expone destinatario, contador de pendientes y total separado sin pulsar Ver.
 - [x] Reproducir la lectura con etiquetas transcritas y verificar casos negativos con datos sintéticos mediante `python -m pytest tests/test_lector_buzon.py tests/test_buzon.py -q`.
-- [ ] Verificar por separado Mis comunicados, el significado de sus indicadores y el caso con pendientes reales.
-- [ ] Conectar el lector al navegador integrado, confirmar HTTPS, origen superior, marco y carga completa. El lector aislado no comprueba por sí solo la vigencia de la sesión.
+- [ ] Verificar el significado de los indicadores de Mis comunicados cuando hay pendientes reales.
+- [ ] Verificar en el paquete distribuido la conexión del lector con el navegador, el uso de HTTPS, el origen de la página, el marco y la carga completa. El lector aislado no comprueba por sí solo la vigencia de la sesión.
 - [ ] Verificar que la navegación desde el inicio no altere estados. El piloto comenzó con la bandeja ya abierta y no escribió una revisión.
 
 ## Ensayo de las dos bandejas

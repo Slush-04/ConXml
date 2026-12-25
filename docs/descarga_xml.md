@@ -2,14 +2,22 @@
 
 ## Flujo disponible
 
-En **Administración XML → Descarga SAT**, la aplicación toma el RFC del cliente
+En **Comprobantes → Descargas SAT**, la aplicación toma el RFC del cliente
 activo. El usuario elige **Emitidos** o **Recibidos**, el periodo, el tipo de
 CFDI y los archivos `.cer` y `.key` de la e.firma vigente. La contraseña de la
 llave se solicita al operar y se elimina del campo al iniciar la tarea.
 Si pulsa **Guardar e.firma**, ConXml verifica el par y su RFC y copia ambos
-archivos a una carpeta local separada para el cliente activo. Al volver a ese
-cliente, los archivos aparecen seleccionados; siempre debe introducir la
-contraseña para operar. **Quitar guardada** borra las dos copias locales.
+archivos a una carpeta local separada para el cliente activo. **Quitar guardada**
+retira el par administrado y cierra la sesión del cliente. Si conservas otro par en la carpeta **Firmas**, revísalo por separado.
+
+El indicador verde **e.firma activa** debajo del cliente identifica una sesión
+manual disponible en Descarga SAT. Durante esa sesión puedes solicitar, consultar
+y bajar paquetes sin volver a escribir la contraseña. Solo se mantiene la firma
+desbloqueada en memoria. Cada cliente tiene su propio plazo de 30 minutos sin
+actividad en Descarga SAT. Cambiar de cliente conserva el plazo de cada uno.
+Detener el seguimiento o cerrar ConXml también cierra la sesión correspondiente.
+El seguimiento automático de folios pendientes continúa al vencer el plazo
+manual y no lo renueva.
 
 ConXml autentica con el SAT, envía la solicitud y conserva en SQLite su
 identificador y estado. El SAT procesa la solicitud de forma asíncrona. Tras
@@ -30,91 +38,101 @@ registra cada paquete terminado en SQLite: si falla uno de varios paquetes,
 en el siguiente intento continúa con los restantes. Una solicitud recuperada
 ya no se vuelve a descargar.
 
-## Elegir dónde y cómo guardar
+## Solicitar el periodo y añadir REP posteriores
 
-### Recuperar pagos emitidos después del mes cobrado
+El SAT filtra por fecha de emisión. Para recuperar las facturas de noviembre y
+buscar complementos de pago (REP) que se emitieron en diciembre, sigue estos pasos.
 
-La solicitud del SAT usa la fecha de **emisión** del CFDI, no `Pago:FechaPago`.
-Para pagos de noviembre emitidos en diciembre:
+1. Elige **Emitidos** o **Recibidos** y el tipo **Todos**. Indica **01/11/2026**
+   en **Desde** y **30/11/2026** en **Hasta**.
+2. Activa **Añadir REP emitidos después del periodo** y elige, por ejemplo,
+   **23/12/2026** en **Emitidos hasta**. El corte debe ser posterior a **Hasta**.
+3. Pulsa **Solicitar al SAT** una vez. Repite con la otra dirección si la necesitas.
 
-1. Indica Desde **01/11/2026** y Hasta **30/11/2026**.
-2. Activa **Buscar REP emitidos después del periodo**.
-3. En **Emitidos hasta**, indica la fecha hasta la cual quieres revisar emisiones,
-   por ejemplo **10/12/2026**. La opción solicita exclusivamente CFDI de tipo P.
-4. Solicita y recupera los paquetes. El historial muestra el rango de emisión
-   enviado al SAT: en este ejemplo, **01/11/2026 a 10/12/2026**.
-5. En Bóveda elige **Periodo por → Fecha de pago (REP)**, año **2026**, mes
-   **11-Nov**, y pulsa **Cargar selección**.
+La casilla conserva el tipo elegido. La columna **Solicitud · tipo** del
+historial distingue los folios nuevos. Si no hay cobertura previa, el ejemplo
+genera dos solicitudes.
 
-En Conciliación de pagos, el filtro **Fecha** también usa FechaPago en todas
-las vistas y en el Excel. Las fechas de emisión y timbrado se conservan como
-datos del XML. Un REP con pagos de varios meses solo aporta los pagos del
-periodo elegido al reporte y sus totales.
+| Solicitud · tipo | Emisión | Qué incluye |
+| --- | --- | --- |
+| Principal · Todos | 01/11/2026 a 30/11/2026 | Todos los tipos de CFDI del periodo |
+| Complementaria · Pago | 01/12/2026 a 23/12/2026 | Solo CFDI de pago (P) |
 
-La ampliación es una búsqueda hasta una fecha explícita, no una garantía de
-que ya se hayan emitido todos los REP del mes. Si se emiten después, hay que
-recuperar ese rango adicional y volver a cargar la selección.
+Cada folio se guarda al aceptarlo el SAT. Si falla el segundo envío, el primero
+sigue en el historial. Al repetir la operación, ConXml revisa cada solicitud
+por separado. Los folios anteriores a esta mejora muestran el tipo registrado.
 
-Fuente: [SAT, parámetros FechaInicial y FechaFinal del servicio de solicitudes](https://wwwmat.sat.gob.mx/cs/Satellite?blobcol=urldata&blobkey=id&blobtable=MungoBlobs&blobwhere=1461175195160&ssbinary=true).
+### Cómo se evitan repeticiones
+
+Antes del envío, ConXml busca los REP del cliente y dirección elegidos en la
+bóveda, aunque no estén en la selección del visor. Compara los UUID y las
+fechas de emisión con los metadatos completos de Conciliación SAT o con los
+paquetes recuperados que aún conserva en la caché de 14 días. También toma
+en cuenta los folios manuales en curso.
+
+Si el rango de pagos ya está cubierto, se omite el envío. Si solo falta el
+24 de diciembre, la complementaria pide únicamente ese día. Si faltan fechas
+separadas, se pide desde la primera hasta la última para mantener una sola
+complementaria. Un XML aislado no acredita que estén todos los REP del mes.
+El SAT puede volver a incluir comprobantes conocidos en el intervalo solicitado.
+ConXml evita duplicarlos en la bóveda por UUID.
+
+### Consultar los pagos del periodo
+
+La bóveda organiza los archivos por emisión. En **Pagos-PPD**,
+selecciona **Buscar por → Fecha de pago** e indica **01/11/26** a **30/11/26**.
+La consulta abarca el catálogo del cliente, incluidos los REP de diciembre con
+pagos de noviembre. Si un REP tiene pagos en varios meses, el informe y Excel
+solo consideran los pagos del rango elegido. La columna **Estado** indica el avance de la solicitud.
+**Respuesta SAT** incluye el mensaje y, cuando hay REP, el resumen de pagos del periodo.
+
+Para buscar emisiones posteriores al corte, vuelve a solicitar con una fecha
+más reciente. Consulta los [parámetros de fecha del servicio del SAT](https://wwwmat.sat.gob.mx/cs/Satellite?blobcol=urldata&blobkey=id&blobtable=MungoBlobs&blobwhere=1461175195160&ssbinary=true).
+
+## Historial y recuperación
+
+En **Solicitudes de este cliente**, filtra por **Tipo** y selecciona una fila para leer el folio y la respuesta completa. **Consultar / descargar** comprueba el avance. **Bajar** permite guardar los paquetes disponibles o extraer los XML a una carpeta. La caché de estas descargas dura 14 días desde la creación de la solicitud. La limpieza conserva los XML de la Bóveda y las copias exportadas.
+
+El filtro **Conciliación** reúne folios de metadatos y de recuperación de faltantes. Selecciona un trámite pendiente para revisarlo o reanudarlo. Los concluidos remiten al periodo de [Conciliación SAT](uso.md#conciliación-sat). No todos los registros del historial tienen un ZIP descargable.
+
+### Si el SAT rechaza el periodo con 5002
+
+Al verificar una descarga de XML sin recuperar, ConXml puede dividir el intervalo y solicitar tramos menores. La respuesta del folio original indica cuáles se enviaron, cuáles ya estaban registrados y cuáles esperan confirmación.
+
+| Duración del intervalo rechazado | Acción automática |
+| --- | --- |
+| Más de 16 días | Solicitar dos partes consecutivas |
+| De 8 a 16 días | Solicitar tramos de hasta siete días |
+| Siete días o menos | Detener la división y dejar la respuesta para revisión |
+
+Comprueba los folios nuevos antes de solicitar otra vez. Un tramo con envío por confirmar se reserva para evitar duplicarlo si se perdió la respuesta. Si la solicitud era periódica, los folios nuevos mantienen ese seguimiento. Para otros estados de conciliación, consulta [la guía de folios](../REVISION_CODEX_CONCILIACION.md#cómo-continuar-un-folio).
 
 ## Destino de los paquetes
 
-En **Configuración y Ajustes → Destino de descargas SAT**:
+En **Configuración → Destino de descargas SAT**, selecciona el modo, elige la carpeta y pulsa **Guardar destino y modo**. Ambos modos organizan los XML válidos y los importan al catálogo.
 
-1. Elegir **Organizar XML e importar al visor** o **Conservar ZIP sin extraer**.
-2. Elegir una carpeta con **Elegir carpeta…** o escribir su ruta completa.
-3. Pulsar **Guardar destino y modo**. La elección se conserva al reiniciar.
+| Modo | Uso de la carpeta elegida |
+| --- | --- |
+| Organizar XML e importar al visor | Define la raíz de [Bóveda](configuraciones/boveda.md). Los XML se agrupan por cliente, año de emisión, dirección y mes. |
+| Organizar XML y conservar ZIP | Guarda además el paquete original en `<carpeta>/<cliente>/<solicitud>/<paquete>.zip`. La raíz de Bóveda sigue siendo la configurada para los XML. |
 
-En modo organizado, la carpeta elegida se convierte en la raíz de Bóveda.
-Los XML se guardan como `cliente/Emitidos|Recibidos/año/mes/archivo.xml`, usando
-el RFC y la fecha del CFDI, y se importan al visor. El destino predeterminado
-es la bóveda local existente.
+Cada modo recuerda su ruta. El cambio se aplica a próximas recuperaciones y conserva los archivos anteriores en su ubicación. Para volver a verlos en Bóveda, selecciona la raíz anterior. El catálogo y el historial de solicitudes permanecen en la base de datos activa. El navegador controla las descargas que hagas directamente en él.
 
-En modo ZIP, los bytes recibidos se guardan intactos en
-`carpeta/cliente/solicitud/paquete.zip`, sin extraer, clasificar ni importar XML.
-Puedes mover y extraer los paquetes manualmente; después puedes copiar los XML
-desde Bóveda. Este modo conserva la raíz de Bóveda configurada previamente.
-Su carpeta predeterminada es `descargas_sat` dentro de los datos locales.
+## Autorizaciones
 
-Cada modo conserva su propia carpeta. Cambiar el destino se aplica a próximas
-recuperaciones: no migra ni borra los archivos anteriores. Al cambiar la raíz
-de Bóveda, su vista muestra la nueva carpeta; para ver los archivos anteriores,
-vuelve a elegir la raíz anterior o cópialos manualmente. El catálogo y el
-historial de solicitudes SAT permanecen en la misma base de datos.
+**Guardar e.firma** conserva el par de archivos del cliente. La contraseña del formulario manual se usa para abrir la firma en memoria. Para trabajar con la interfaz cerrada, configura y autoriza por separado la [descarga periódica](configuraciones/descarga-sat-periodica.md). Esa autorización sí utiliza el almacén seguro del sistema.
 
-Las opciones afectan únicamente a los paquetes recuperados por ConXml. Si
-descargas directamente en un navegador, el destino lo controla el navegador.
+Para ejecutar ConXml desde código fuente, consulta la [instalación de desarrollo](../README.md#desarrollo-local).
 
-Los certificados y las llaves privadas solo se guardan localmente si se pulsa
-**Guardar e.firma**; nunca se guardan en el catálogo ni en respaldos. Las
-contraseñas y los tokens tampoco se guardan. El historial y el avance de paquetes sí persisten para poder
-reactivar el seguimiento después de reiniciar ConXml. La conexión con el SAT requiere Internet
-y que la e.firma corresponda al RFC del cliente.
+## Referencias del servicio
 
-Para instalar las dependencias de esta versión en el entorno local:
-
-```sh
-python -m pip install -e .
-```
-
-## Condiciones publicadas por el SAT
-
-La consulta oficial indica hasta 200,000 registros de CFDI por solicitud en el
-WebService, con un millón de registros de metadata. Las solicitudes se procesan
-de forma asíncrona y sus paquetes pueden vencer. Antes de recuperar periodos
-grandes, conviene dividir la búsqueda si el SAT responde que excede los límites.
+El SAT procesa los folios de forma asíncrona. Para revisar límites y respuestas del servicio, consulta sus documentos.
 
 - [SAT: Consulta y recuperación de comprobantes](https://wwwmat.sat.gob.mx/cs/Satellite?c=ConsultaInfo&childpagename=SatTyR%2FConsultaInfo%2FSAT_LandingConsultaInformacion&cid=1462231542968&packedargs=d%3DTouch&pagename=TySWrapper)
 - [SAT: direcciones vigentes de los servicios web](https://wwwmat.sat.gob.mx/cs/Satellite?blobcol=urldata&blobkey=id&blobtable=MungoBlobs&blobwhere=1461174995058&ssbinary=true)
 - [SAT: documentación de solicitudes de descarga](https://wwwmat.sat.gob.mx/cs/Satellite?blobcol=urldata&blobkey=id&blobtable=MungoBlobs&blobwhere=1461175195160&ssbinary=true)
 - [SAT: documentación de verificación de solicitudes](https://wwwmat.sat.gob.mx/cs/Satellite?blobcol=urldata&blobkey=id&blobtable=MungoBlobs&blobwhere=1461175779527&ssbinary=true)
 
-## Pendiente
+## Flujos relacionados
 
-La ejecución periódica mientras la aplicación está cerrada y el inicio
-automático con el equipo son funciones separadas que aún no están implementadas.
-
-La primera conexión con una e.firma real debe hacerse localmente, con archivos
-del RFC autorizado; no se deben compartir e.firma, contraseña, token ni CFDI reales
-por chat o en GitHub. La disponibilidad y el comportamiento final de la
-integración deben confirmarse frente al SAT con una cuenta autorizada.
+Consulta [Automatizaciones SAT](automatizaciones-sat.md) para distinguir la sesión manual, la programación por cliente y el seguimiento de metadatos del visor fiscal.

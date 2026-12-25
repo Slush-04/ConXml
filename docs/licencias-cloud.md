@@ -1,16 +1,14 @@
 # Ediciones protegidas de ConXml
 
-La ejecución desde fuentes conserva el perfil de desarrollo. PyInstaller exige una
-política pública de licencia para GUI y CLI. El perfil predeterminado es trial.
-Para generar la edición comercial define CONXML_EDITION=commercial
-y CONXML_COMMERCIAL_CONFIG con la ruta de la política pública aprobada.
-Ambos perfiles usan el permiso temporal firmado v1. El estado de concesión del
-protocolo sigue siendo trial. La edición comercial no agrega cobros ni licencias
-perpetuas. El administrador controla duración y equipos por licencia.
+El código fuente usa el perfil de desarrollo. PyInstaller incorpora en la interfaz
+gráfica y en la CLI una política de licencia que se elige al compilar. Los perfiles
+`trial` y `commercial` usan el permiso temporal firmado v1 y el estado de concesión
+`trial` del protocolo. La edición comercial no agrega cobros ni licencias perpetuas.
+El administrador controla la duración y el número de equipos por licencia.
 
 ## Preparar una edición de prueba
 
-Crear un JSON privado de distribución (contiene exclusivamente datos públicos):
+La configuración predeterminada está en `config/licensing-trial.json`. Para usar otra política de prueba, prepara un JSON con la URL y las claves públicas del servicio.
 
 ```json
 {
@@ -22,14 +20,14 @@ Crear un JSON privado de distribución (contiene exclusivamente datos públicos)
 La clave debe corresponder al firmante de producción, tener 32 bytes y codificarse
 como base64url sin `=`. No incluir códigos, tokens ni una clave privada.
 
-En macOS, antes de ejecutar el build habitual:
+En macOS, indica el archivo antes de compilar.
 
 ```sh
 export CONXML_TRIAL_CONFIG=/ruta/absoluta/politica-publica.json
 ./scripts/build_mac.sh
 ```
 
-En PowerShell:
+En Windows, configura la ruta en PowerShell.
 
 ```powershell
 $env:CONXML_TRIAL_CONFIG = 'C:\ruta\politica-publica.json'
@@ -40,37 +38,51 @@ $env:CONXML_TRIAL_CONFIG = 'C:\ruta\politica-publica.json'
 archivos Python de GUI **y CLI**. Una configuración inválida aborta la compilación.
 La aplicación instalada no consulta esa variable ni un JSON externo para decidir
 si exige licencia. La ausencia de claves/HTTPS en modo `trial` bloquea el arranque.
-Sin la variable de prueba se usa `config/licensing-trial.json`. Este procedimiento no firma el ejecutable con un certificado
-Windows/macOS; eso corresponde al proceso de distribución.
+Para compilar la edición comercial localmente, define `CONXML_EDITION=commercial`
+y `CONXML_COMMERCIAL_CONFIG` con la ruta de la política pública correspondiente.
+La firma del permiso es independiente de la [firma de actualizaciones](firma-actualizaciones.md)
+y de la firma de código del sistema operativo.
 
 ## Compilación desde main en GitHub Actions
 
-El workflow `Windows build` incorpora `config/licensing-trial.json`, con la URL y
-clave pública de producción. Al solicitar una versión desde el Administrador, los
-ejecutables GUI y CLI se generan como edición de prueba. El token administrativo y
-la clave privada permanecen fuera del repositorio y del instalador.
+El Administrador solicita la versión. [Windows build](../.github/workflows/windows-release.yml)
+elige la edición según la variable del repositorio `CONXML_EDITION`.
 
-La prueba del instalador consulta `conxml-cli licencia edicion`, comprueba que la CLI
-rechace una importación sin licencia antes de crear el catálogo y verifica que la GUI
-muestre la activación al instalar/actualizar. Esto no sustituye la prueba de activación
-completa en un Windows con una licencia del piloto. El workflow conserva el instalador
-como artefacto privado; publicar una Release sigue siendo una acción separada.
+| Valor | Política incluida en GUI y CLI |
+| --- | --- |
+| Sin definir o `trial` | `config/licensing-trial.json` |
+| `commercial` | `config/licensing-commercial.json`. La compilación comercial se detiene porque el archivo aún no forma parte de esta revisión. |
+
+Para habilitar la segunda edición hay que incorporar la URL y las claves públicas
+verificadas con el firmante del servicio. El token administrativo y la clave privada
+permanecen fuera del repositorio y del instalador.
+
+La prueba automática instala el Setup, comprueba la versión y la edición solicitadas
+con `conxml-cli.exe` y verifica que la CLI rechace una importación sin activar antes
+de crear el catálogo. También comprueba la apertura de la ventana de licencia y la
+conservación de datos al reaplicar los binarios. La activación completa con un
+código del piloto se verifica aparte en Windows. La [publicación](flujo-administrador.md)
+requiere una segunda ejecución con las firmas de los paquetes.
 
 ## Uso
 
 La GUI presenta el aviso de actividad, el código y las acciones de activar,
-reintentar o cerrar antes de mostrar el catálogo. En CLI:
+reintentar o cerrar antes de mostrar el catálogo. En la CLI usa los siguientes comandos.
+En el directorio de instalación de Windows sustituye `conxml` por `.\conxml-cli.exe`.
 
 ```sh
+conxml licencia edicion
 conxml licencia activar
 conxml licencia estado
 ```
 
 El código se introduce sin eco y no se conserva. La identidad UUID y el token se
-guardan juntos en el almacén seguro **antes** del primer envío. Se usa un servicio
-de keyring independiente del monitor directo y del administrador. Los reintentos
+guardan juntos en el almacén seguro **antes** del primer envío. El servicio
+`ConXml-Licensing-v1` es independiente del monitor directo y del Administrador. Los reintentos
 reutilizan esa identidad, incluso si se perdió la primera respuesta. Nunca se inicia
-un plazo local cuando no se puede activar.
+un plazo local cuando no se puede activar. En macOS, el cliente actualiza la
+credencial existente en el llavero y solo intenta crearla cuando falta. Así
+conserva el registro anterior si el sistema rechaza la actualización.
 
 Las señales automáticas se realizan cada 300–330 segundos. Los errores usan backoff
 con jitter y respetan `Retry-After` numérico en 429; sin un valor válido se esperan
@@ -93,10 +105,12 @@ conservadoramente hasta 30 segundos adicionales para cubrir el intervalo entre
 persistencias. Reiniciar repetidamente con el reloj congelado no reinicia la ventana.
 El permiso acaba como máximo a las 24 horas o al fin original de la prueba.
 
-La carpeta `.conxml-licensing`, junto a la carpeta de configuración de ConXml, está
-fuera del expediente fiscal habitual y contiene solo el bloqueo de sesión y una copia
-del permiso, además de la outbox técnica `telemetry.json`. No contiene el token ni el código. No incluir esa carpeta ni el keyring
-en respaldos fiscales. Restaurar un respaldo de ConXml no revierte una denegación.
+La carpeta `.conxml-licensing` está junto a la carpeta de configuración de ConXml,
+separada del expediente fiscal. Guarda el bloqueo de sesión (`session.lock`), la
+copia del permiso (`lease.json`), la cola de diagnóstico (`telemetry.json`) y la
+bandeja de avisos (`cloud-notices.json`). El código y el token quedan fuera de
+estos archivos. Excluye esta carpeta y el llavero de los respaldos fiscales.
+Restaurar un respaldo de ConXml no revierte una denegación.
 
 Solo se admite una sesión de una edición protegida por instalación, compartida entre
 GUI, CLI y ejecutor periódico. Una segunda sesión informa que ConXml está abierto;
@@ -113,6 +127,18 @@ SAT/cliente semanal nuevo. Una operación en curso termina; el modal espera a qu
 termine y a que se cierren los diálogos existentes. Los datos no se eliminan.
 La interfaz ya no inicia el monitor directo. Los avisos y controles administrativos
 se reciben mediante el servicio de licencias.
+
+## Avisos del servicio
+
+La interfaz conserva los avisos pendientes entre sesiones. Al guardarlos informa
+de su recepción (`received`) y solo después de mostrarlos confirma su presentación
+(`displayed`). La bandeja descarta los avisos vencidos y los que el servicio ya
+confirmó como mostrados.
+
+Si un servicio v1 anterior responde con HTTP 400 y `{"error":"invalid_request"}` a
+una solicitud con `controls`, el cliente reintenta una vez sin ese campo en
+`/v1/activate` o `/v1/check-in`. Conserva la identidad del equipo y la verificación
+del permiso firmado.
 
 ## Administrador y cambio de licencia
 
@@ -140,14 +166,19 @@ vencimiento con reloj congelado, reinicios, retroceso/futuro, fallos de keyring/
 una sesión por instalación, CLI y espera de operaciones/diálogos. El servicio usa
 D1 local para verificar plazas, reintentos, cambio de licencia y concurrencia.
 
-El despliegue y las credenciales reales del piloto ya están configurados. Siguen
-pendientes la retención general de licencias/IP y respaldos D1, auditoría ampliada de transferencias, recuperación de
-credenciales y reasignación de equipos. La API incluye mensajes y ampliación de plazo. Antes de publicar se necesita probar el instalador Windows real
+Durante el piloto se configuraron el despliegue y las credenciales del servicio.
+Quedaron pendientes la retención general de licencias e IP, los respaldos de D1,
+la auditoría ampliada de transferencias, la recuperación de credenciales y la
+reasignación de equipos. La API incluye mensajes y ampliación de plazo.
+
+Para evaluar una versión, prueba el instalador Windows real
 (con/sin red, cambio de reloj, cierre durante una escritura, actualización y
 restauración) sin XML reales. Las pruebas locales no certifican esa experiencia ni
 resistencia a modificar el ejecutable o restaurar todo el sistema/keyring.
 
 ## Comprobación local de esta integración
+
+Los resultados siguientes corresponden a la integración inicial y al piloto de octubre de 2026. Para revisar otra versión, consulta la ejecución de Actions que generó sus paquetes.
 
 - 66 pruebas de licencias, transporte, política de distribución, diálogo y controles
   anteriores: correctas, incluyendo fallo de keyring tras recibir una denegación.
@@ -170,7 +201,7 @@ https://github.com/Slush-04/ConXml/actions/runs/38910662925.
 La política de prueba se comprobó dentro de los archivos GUI y CLI, y la CLI rechazó
 una operación sin activación antes de crear su catálogo.
 
-La API está activa y se verificó contra el servicio real con autenticación
+La API se activó y se verificó contra el servicio real con autenticación
 administrativa, activación, firma con la clave pública incluida en el instalador,
 bloqueo/desbloqueo y revocación firmada. La licencia técnica usada se revocó al
 terminar. Los días para interesados se eligen en el Administrador; el día usado por
@@ -212,7 +243,7 @@ diagnóstico al instalar una compilación con esta mejora. No se reconstruye his
 
 ## Verificación de sesiones y diagnóstico, 17 de octubre de 2026
 
-La API está desplegada con `0002_telemetry.sql` y se verificó con activación firmada,
+La API se desplegó con `0002_telemetry.sql` y se verificó con activación firmada,
 sesión, diagnóstico técnico, cierre y lectura administrativa. Las licencias y equipos
 existentes conservaron fechas, permisos e identidades. La prueba técnica quedó revocada.
 El Administrador pasó 86 pruebas y 11 subpruebas, además de una comprobación con Tk real;
@@ -225,17 +256,9 @@ https://github.com/Slush-04/ConXml/actions/runs/39084068213.
 La validación incluyó persistir denegaciones recibidas al cerrar, incluso si falla
 el keyring, y corregir fixtures de ZIP/UTF-8 para que las pruebas sean portables.
 
-El instalador está como artefacto privado y registrado como build pendiente en el
-Administrador para **Descargar build**; todavía requiere publicar la actualización
-para distribuirla. Los equipos con 0.2.32 necesitan actualizarse para enviar sesiones
-y diagnóstico; sus permisos y fechas actuales se conservan.
-
-
-## Canal comercial para Windows
-
-UpdateManager solicita la versión al workflow existente. El repositorio elige
-la edición mediante la variable CONXML_EDITION. Si no se define se usa trial.
-Para habilitar commercial hace falta incorporar config/licensing-commercial.json
-con URL y claves públicas verificadas independientemente contra el firmante.
-El contrato de permisos sigue en v1. La instalación debe reportar la edición
-solicitada y rechazar operaciones sin activación. El flujo no publica versiones.
+En esa fecha, el Administrador registró la compilación 0.2.33 como pendiente
+de publicación. Los equipos con 0.2.32 requerían una actualización para enviar
+sesiones y diagnóstico. La referencia posterior para descargar ConXml es
+[v0.3.0](https://github.com/Slush-04/ConXml/releases/tag/v0.3.0). Para distinguir
+las versiones de las fuentes, los paquetes y el código en desarrollo, consulta
+[el flujo de distribución](flujo-administrador.md#identificar-la-versión).

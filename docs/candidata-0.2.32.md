@@ -1,5 +1,7 @@
 # Candidata interna 0.2.32
 
+Este registro conserva los resultados de la candidata interna de macOS. Para revisar el trabajo posterior a la [publicación v0.3.0 de Windows](https://github.com/Slush-04/ConXml/releases/tag/v0.3.0), consulta los [cambios en desarrollo](cambios.md).
+
 ## Recursos y compilación
 
 Se restauraron desde Git el logo PNG, el icono ICNS y el video de introducción.

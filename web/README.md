@@ -31,11 +31,9 @@ windows: {
 
 Si usas una ruta relativa, crea `web/downloads/` y coloca ahí el archivo. También puedes indicar la URL HTTPS de una descarga publicada. La versión de cada paquete se configura por separado de `projectVersion`.
 
-No se incluyen los binarios existentes en `dist/`: los paquetes locales revisados son 0.2.25, mientras que el código actual es 0.2.32. Así se evita presentar un paquete anterior como si fuera la versión actual.
+En [`config.js`](config.js), `projectVersion` indica `0.2.32` y los campos `downloads.windows.url` y `downloads.mac.url` siguen vacíos. Por eso las dos tarjetas muestran «En preparación». La [publicación v0.3.0 de Windows](https://github.com/Slush-04/ConXml/releases/tag/v0.3.0) en GitHub Releases no actualiza estos campos automáticamente.
 
-Para el alojamiento nuevo se recomiendan enlaces HTTPS a los instaladores firmados
-en un destino público separado. El ZIP de la web descrito a continuación no incluye
-`downloads/` ni ejecutables. Cloudflare Pages tiene un límite de 25 MiB por recurso.
+Para habilitar una plataforma, toma el enlace HTTPS del instalador aprobado y copia la versión, el nombre y el tamaño de ese mismo archivo. Comprueba la descarga desde la vista local antes de publicarla. El ZIP de la web excluye `downloads/` y los ejecutables, así que para ese paquete se necesitan enlaces externos.
 
 ## Preparar la web para otro alojamiento
 
@@ -50,10 +48,7 @@ JavaScript y recursos públicos. Puedes usarlo para una carga directa en Cloudfl
 Pages. Se excluyen Python, README, lanzadores, datos de clientes, certificados,
 instaladores y proyectos editables de videos. El sitio conserva su diseño actual.
 
-La recomendación de alojamiento y el orden para privatizar el código sin perder
-las actualizaciones están en [Producto y distribución](../docs/producto-y-distribucion.md).
-El paquete preparado todavía no equivale a un despliegue: faltan un destino de
-alojamiento y enlaces a una compilación firmada aprobada.
+La web actual se publica mediante [GitHub Pages](#publicación-en-github-pages). El script crea un ZIP para trasladarla a otro alojamiento. Si cambia la visibilidad del repositorio, hay que comprobar también el canal de actualizaciones y las descargas públicas. Consulta [Producto y distribución](../docs/producto-y-distribucion.md).
 
 ## Videos del proyecto
 

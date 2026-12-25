@@ -1,69 +1,39 @@
-# Vistas de la Conciliación de Pagos (estilo Mi Admin XML)
+# Vistas de Pagos-PPD
 
-Fecha: 2026-08-24
-Estado: Implementado. La pantalla "Conciliación de Pagos" (`pagos`) tiene un
-selector de vistas con 5 pestañas; se agregaron las 4 nuevas tomando como
-referencia el programa Mi Admin XML.
+En **Comprobantes → Pagos-PPD** elige la pestaña según lo que quieras sumar. Para verificar si el SAT y el catálogo tienen los mismos UUID, abre [Conciliación SAT](../uso.md#conciliación-sat).
 
-## 1. Pestañas y su fuente de datos
+| Pestaña | Qué representa una fila | Qué revisar |
+| --- | --- | --- |
+| Conciliación | Una aplicación de un pago a un documento | UUID del REP y de la factura, estatus de ambos, parcialidad y diferencia de saldo |
+| Facturas PPD | Un CFDI de ingreso o egreso con método PPD | Importe original, pagos aplicados, saldo pendiente y último saldo informado |
+| Facturas P | Un CFDI de tipo P, también llamado REP | Número de movimientos y suma en MXN del periodo |
+| Pagos | Un movimiento dentro del REP | Fecha, forma, moneda, monto completo y número de documentos |
+| Doctos relacionados | Una aplicación a un documento | Serie, folio, saldos, equivalencia e impuestos del documento |
 
-| Pestaña | Clave interna | Fuente de datos | Una fila es… |
-| --- | --- | --- | --- |
-| Conciliación | `conciliacion` | `pagos` × `doctos_relacionados` × `comprobantes` | cada (pago × documento relacionado), igual que el Excel de pagos |
-| Facturas PPD | `facturas_ppd` | `comprobantes` con `metodo_pago = 'PPD'` y `tipo_comprobante IN ('I','E')` | cada factura pendiente de cobro |
-| Facturas P | `facturas_p` | `comprobantes` con `tipo_comprobante = 'P'` | cada recibo electrónico de pago (REP) |
-| Pagos | `pagos` | tabla `pagos` (join a su REP) | cada pago individual capturado dentro de un REP |
-| DoctosRelacionados | `doctos` | `doctos_relacionados` (join a pago, REP y factura) | cada documento aplicado por cada pago |
+## Evitar contar dos veces un pago
 
-## 2. Lógica de negocio relevante
+Si un pago de $1,000 se aplica a dos facturas por $600 y $400, **Pagos** contiene un movimiento de $1,000 y **Conciliación** muestra dos aplicaciones. Suma una sola vista. En **Doctos relacionados**, la serie y el folio se toman de la factura cuando faltan en el documento relacionado.
 
-- El criterio de búsqueda **Fecha** usa `Pago:FechaPago` en las cinco vistas,
-  los totales y la exportación Excel. Las fechas de emisión y timbrado se
-  muestran sin alterarlas. Las facturas PPD se incluyen por sus pagos
-  relacionados dentro del rango, aunque su emisión sea anterior.
-- En Bóveda, **Periodo por → Fecha de pago (REP)** permite cargar REP emitidos
-  en otros meses. Si un XML contiene pagos de varios periodos, solo los pagos
-  del periodo elegido participan en las filas y los totales.
+## Elegir el periodo
 
-- **Estatus de Pago de una factura PPD** (columna `estado_cobranza`):
-  - Sin documentos relacionados → `No pagada`.
-  - `imp_saldo_insoluto` de la parcialidad más alta ≤ 0.01 → `Totalmente pagada`.
-  - En otro caso → `Parcialmente pagada`.
-  (Espejo exacto de `PanelResumenPagos`, para que los totales cuadren.)
-- **Saldo Pendiente** = `Total − sum(imp_pagado)` de todos los doctos del UUID.
-- En `DoctosRelacionados`, Año/Mes/Día salen de la **fecha de emisión de la
-  factura**; Serie/Folio del docto con fallback a los de la factura.
-- Las facturas PPD solo aparecen si el XML trae `MetodoPago="PPD"`; con la BD
-  actual (solo PUE) la pestaña se ve vacía — es lo esperado.
+Sin fechas se usa la selección de Bóveda. En **Buscar por → Fecha de pago**, escribe al menos un límite y aplica el filtro. Las cinco vistas, los totales de pagos y el Excel consultan `Pago:FechaPago` en todo el catálogo del cliente. Incluyen ambas direcciones y mantienen las fechas originales de emisión y timbrado. Al quitar las dos fechas se recupera la selección.
 
-## 3. Dónde está implementado
+Un REP de diciembre con movimientos del 30 de noviembre y el 2 de diciembre aporta únicamente el primer movimiento al filtrar noviembre. La factura PPD asociada puede ser anterior. Si falta el REP, consulta [cómo encontrar emisiones posteriores](../descarga_xml.md#solicitar-el-periodo-y-añadir-rep-posteriores).
 
-Todo en `src/conxml/ui/pantalla_admin.py`:
+## Saldos e impuestos
 
-- `VISTAS_PAGOS`: lista ordenada `(clave, título)` — alimenta el
-  `CTkSegmentedButton` de la barra de herramientas.
-- `_COLUMNAS_FACTURAS_PPD`, `_COLUMNAS_FACTURAS_P`, `_COLUMNAS_PAGOS_LISTA`,
-  `_COLUMNAS_DOCTOS`: definición de columnas por vista.
-- `_columnas_vista(clave)`: mapa clave → columnas.
-- `_cargar_tabla()`: despacha a `_filas_pagos`, `_filas_facturas_ppd`,
-  `_filas_facturas_p`, `_filas_pagos_lista` o `_filas_doctos` según
-  `self._vista`.
-- `_cambiar_vista(titulo)`: reconfigura columnas, aplica visibilidad
-  (ver [`columnas-visibles-en-tablas.md`](columnas-visibles-en-tablas.md)) y
-  recarga filas.
+- En **Conciliación** y **Doctos relacionados**, la diferencia es el saldo anterior menos el importe aplicado y el saldo insoluto. Los impuestos DR corresponden a la moneda del documento. Para pasar el importe aplicado a pesos se divide entre la equivalencia DR y se multiplica por el tipo de cambio del pago. Si falta un factor requerido, la conversión queda vacía.
+- **Facturas PPD** muestra el total menos lo aplicado en la consulta. El último saldo XML corresponde a la parcialidad más alta. Ambos saldos pueden diferir si hay pagos fuera del rango.
+- Sin aplicaciones, el estado de pago es **No pagada**. Con aplicaciones, un saldo final de hasta 0.01 se muestra como **Totalmente pagada**. Los demás saldos positivos mayores se muestran como **Parcialmente pagada**. El estado describe las aplicaciones disponibles para la consulta.
 
-Cada vista tiene su propia configuración de columnas visibles con clave
-`pagos_<vista>` (ej. `pagos_facturas_ppd`).
+Las tarjetas superiores resumen la selección y el periodo de pago. Permanecen iguales al cambiar de pestaña o de página. Una búsqueda puntual por UUID puede mostrar menos filas que las incluidas en esas tarjetas.
 
-## 4. Cómo agregar una vista nueva (checklist)
+## Libro de Excel
 
-1. Agrega la tupla `(clave, "Título")` a `VISTAS_PAGOS` (el orden de la lista
-   es el orden de las pestañas).
-2. Define `_COLUMNAS_<CLAVE>` con tuplas `(clave_col, encabezado, ancho)`.
-3. Regístrala en el mapa de `_columnas_vista`.
-4. Escribe `_filas_<clave>(self, catalogo)` que inserte filas con los valores
-   **en el mismo orden** de las columnas, con zebra `par`/`impar`.
-5. Regístrala en el diccionario de despacho de `_cargar_tabla`.
-6. Si necesita totales en el panel superior, extiende `PanelResumenPagos`.
-7. Prueba: cambiar a la vista, ocultar una columna, reiniciar la app y
-   verificar que la preferencia se restaura (`data/configuraciones/`).
+**Exportar Excel** incluye las cinco vistas y **Resumen**. Abre la pestaña actual con el orden elegido e incluye todas las páginas y columnas, también las ocultas. Los totales de detalle responden a los filtros de Excel. Las divisas se separan y **Todo en MXN**, cuando aparece, reúne únicamente columnas convertidas.
+
+**Resumen** conserva los valores de la exportación, agrupados por cliente y moneda. Cuenta movimientos desde **Pagos** y facturas con saldo positivo una vez por UUID y moneda desde **Conciliación**, según la última parcialidad disponible. Si necesitas solo vigentes, comprueba el estado del REP y el de la factura.
+
+## Código relacionado
+
+`catalog/columnas_visor.py` define los campos, `catalog/filas_visor.py` prepara cada fila y `catalog/visor.py` aplica la consulta. `export/visor.py` usa esa misma definición para el libro. Cada pestaña conserva su [preferencia de columnas](columnas-visibles-en-tablas.md) con la clave `pagos_<vista>`.

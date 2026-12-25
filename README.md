@@ -1,11 +1,26 @@
 # ConXml
 
-Aplicación de escritorio para gestionar CFDI de varios clientes: lectura de XML
-4.0, pagos y nómina, consulta y descarga SAT, catálogo SQLite, Excel, PDF y respaldos.
+ConXml organiza los CFDI de varios clientes en un catálogo local. Permite descargar XML, comparar el catálogo con los metadatos del SAT, revisar pagos y nóminas y generar reportes de Excel, PDF y un borrador DIOT.
 
-El código de la aplicación se mantiene privado por ahora. La distribución para
-los usuarios se realiza mediante instaladores y paquetes firmados. El modelo de
-cobro y cualquier futura liberación de módulos se definirán por separado.
+**Para empezar**, elige un cliente y comprueba su RFC. En **Comprobantes → Descargas SAT** solicita un periodo o abre **Facturas XML 4.0 → Elegir XML en Bóveda** para cargar archivos que ya tienes. Sigue la [guía de uso](docs/uso.md) o busca una tarea en el [índice de documentación](docs/README.md).
+
+## Qué revisar según la tarea
+
+| Necesitas | Dónde hacerlo |
+| --- | --- |
+| Detectar faltantes y recuperar XML vigentes | [Conciliación SAT](docs/uso.md#conciliación-sat) por mes y dirección |
+| Revisar los importes de un ejercicio en MXN | [Visor fiscal SAT](docs/uso.md#visor-fiscal-sat) con detalle de cálculos y exclusiones |
+| Encontrar un pago cuyo REP se emitió después del mes | [Descarga complementaria](docs/descarga_xml.md#solicitar-el-periodo-y-añadir-rep-posteriores) y [Pagos-PPD](docs/configuraciones/vistas-conciliacion-de-pagos.md) |
+| Programar descargas de XML | [Configuración por cliente](docs/configuraciones/descarga-sat-periodica.md) |
+| Consultar constancias, opinión 32-D o certificados | [Servicios del SAT](docs/uso.md#servicios-del-sat) |
+| Registrar notificaciones y comunicados | [Buzón Tributario](docs/buzon-tributario.md) |
+| Revisar proveedores y generar el TXT | [Reporte DIOT](docs/diot.md) |
+
+## Código y versiones
+
+Este repositorio es público. La rama `main` puede incluir funciones posteriores al último instalador. La [versión publicada v0.3.0](https://github.com/Slush-04/ConXml/releases/tag/v0.3.0) incluye el instalador y el ZIP de Windows x64 con sus archivos de verificación. Consulta [la última publicación](https://github.com/Slush-04/ConXml/releases/latest) al elegir un paquete.
+
+El árbol de desarrollo declara `0.2.32` en `pyproject.toml` y `src/conxml/__init__.py`. El flujo de Windows fija la versión solicitada en la copia de compilación. Para identificar una instalación, abre **Ayuda** o ejecuta `conxml --version`. Consulta los [cambios respecto a la versión distribuida](docs/cambios.md).
 
 ## Organización
 
@@ -23,6 +38,7 @@ config/              Política pública de distribución
 data/configuraciones/ Configuraciones predeterminadas sin datos fiscales
 web/                 Página pública y sus recursos finales
 docs/                Guías de uso, operación y desarrollo
+Tasks/               Plan del piloto, evidencia y procedimientos de revisión
 .github/workflows/   Automatización de compilación y publicación
 pyproject.toml       Dependencias y configuración del paquete
 conxml.spec          Empaquetado de la aplicación
@@ -35,7 +51,7 @@ un [archivo externo recuperable](docs/orden-carpetas.md).
 
 ## Desarrollo local
 
-Requiere Python 3.11 o posterior para usar Pillow 13. Desde una copia autorizada del repositorio:
+ConXml requiere Python 3.11 o posterior. Ejecuta estos comandos en la raíz del repositorio en macOS o Linux.
 
 ```sh
 python3 -m venv .venv
@@ -54,21 +70,19 @@ python -m pytest
 
 Las pruebas SAT con servicios reales están excluidas por defecto. Las de interfaz
 requieren una pantalla y algunas pruebas de instalación requieren Windows y
-PowerShell; una ejecución sin ellos no verifica la instalación final.
+PowerShell. Una ejecución sin ellos deja pendiente verificar la instalación final.
 
 ## Compilar y distribuir
 
-- Windows: `scripts/build_installer.ps1` produce el Setup y el ZIP actualizable.
-- macOS: `scripts/build_mac.sh` produce `dist/ConXml.app` y la CLI.
+- En Windows, `scripts/build_installer.ps1` produce el Setup y el ZIP actualizable.
+- En macOS, `scripts/build_mac.sh` produce `dist/ConXml.app` y la CLI.
 - Las compilaciones incluyen solamente las claves públicas de verificación.
-- Las firmas se generan localmente con `scripts/sign_updates.py`; la clave privada
-  permanece en el llavero del editor.
+- La [firma de los paquetes](docs/firma-actualizaciones.md) se realiza con la clave
+  del editor en su llavero local. El flujo de publicación verifica ambos archivos.
 - `scripts/package_web.py` genera `dist/conxml-web.zip` con los archivos públicos
   de la página, separados de Python, certificados y datos de clientes.
 
-Antes de cambiar este repositorio a privado hay que migrar el canal público de
-actualizaciones: el actualizador actual consulta las Releases de este mismo
-repositorio. [Plan de distribución](docs/producto-y-distribucion.md).
+El actualizador consulta las publicaciones de este repositorio. Antes de cambiarlo a privado, sigue el [plan de distribución](docs/producto-y-distribucion.md) para trasladar el canal público de actualizaciones.
 
 ## Documentación
 
@@ -83,10 +97,6 @@ repositorio. [Plan de distribución](docs/producto-y-distribucion.md).
 
 ## Datos y permisos de uso
 
-Los XML, el catálogo y los respaldos permanecen en el equipo del usuario. Las
-operaciones SAT y la activación de las ediciones de prueba requieren conexión.
-Las credenciales utilizan el almacén seguro del sistema. Consulta el alcance del
-servicio de licencias en su guía antes de distribuir una edición de prueba.
+El catálogo y los respaldos se guardan en la ubicación de datos del equipo. Los servicios del SAT y la activación de las ediciones protegidas requieren conexión. El seguimiento manual usa credenciales en memoria. La [autorización periódica](docs/configuraciones/descarga-sat-periodica.md) utiliza el almacén seguro del sistema.
 
-La aplicación no se distribuye bajo una licencia de código abierto. Mantener el
-repositorio privado no cambia las licencias de las bibliotecas de terceros.
+La aplicación no se distribuye bajo una licencia de código abierto. Las bibliotecas de terceros conservan sus propias licencias.
