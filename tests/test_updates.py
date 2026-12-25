@@ -1,3 +1,4 @@
+import gc
 import hashlib
 import json
 import os
@@ -11,8 +12,15 @@ import pytest
 from conxml.updates import Updater, UpdateError, version_tuple
 
 
+@pytest.fixture(scope='module')
+def limpiar_ventanas():
+    # Finalizar en el hilo principal los objetos Tk de los módulos anteriores.
+    # Si se liberan en el servidor HTTP pueden bloquear la respuesta local.
+    gc.collect()
+
+
 @pytest.fixture
-def feed(tmp_path, monkeypatch):
+def feed(tmp_path, monkeypatch, limpiar_ventanas):
     state = {'payload': b'instalador ficticio', 'body': None, 'status': 200}
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
