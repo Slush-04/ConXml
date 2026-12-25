@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+from decimal import Decimal
 import os
 from pathlib import Path
 import sqlite3
@@ -143,12 +144,15 @@ def test_un_cambio_invalida_incluso_la_pagina_anterior(tmp_path, operacion):
     assert despues.resumen != antes.resumen
 
 
-def test_pagos_reutiliza_totales_entre_vistas_y_se_invalida_al_cambiar_documentos(tmp_path):
+@pytest.mark.parametrize("solo_mxn", [False, True], ids=["mxn-usd", "mxn"])
+def test_pagos_reutiliza_totales_entre_vistas_y_se_invalida_al_cambiar_documentos(tmp_path, solo_mxn):
     ruta = preparar(tmp_path / 'cat.db')
-    # Las tarjetas no suman monedas distintas. Esta prueba necesita un importe
-    # observable para detectar si se reutilizó el resumen antes de la edición.
     with Catalogo(ruta) as cat:
-        cat.conn.execute("UPDATE doctos_relacionados SET moneda='MXN'")
+        if solo_mxn:
+            cat.conn.execute("DELETE FROM doctos_relacionados WHERE moneda != 'MXN'")
+        doc_id, anterior = cat.conn.execute(
+            "SELECT id, imp_pagado FROM doctos_relacionados WHERE moneda='MXN' ORDER BY id LIMIT 1"
+        ).fetchone()
         cat.commit()
     cache = {}
     a = leer(ruta, ConsultaVisor('A', 'pagos', 'conciliacion'), cache)
@@ -159,11 +163,19 @@ def test_pagos_reutiliza_totales_entre_vistas_y_se_invalida_al_cambiar_documento
     assert a.resumen == b.resumen
     assert not any('comprobantes_resumen AS' in s for s in sql)
     with Catalogo(ruta) as cat:
-        cat.conn.execute("UPDATE doctos_relacionados SET imp_pagado=imp_pagado+1 WHERE id=(SELECT MIN(id) FROM doctos_relacionados)")
+        cat.conn.execute("UPDATE doctos_relacionados SET imp_pagado='999.25' WHERE id=?", (doc_id,))
         cat.commit()
     c = leer(ruta, a.consulta, cache, a)
     assert c.resumen == leer(ruta, a.consulta, {}).resumen
-    assert c.resumen['doctos'][1] == pytest.approx(a.resumen['doctos'][1] + 1)
+    assert c.revision != a.revision
+    n, importe, _ = a.resumen['doctos']
+    nuevo_n, nuevo_importe, _ = c.resumen['doctos']
+    assert nuevo_n == n
+    if solo_mxn:
+        assert Decimal(str(nuevo_importe)) - Decimal(str(importe)) == Decimal('999.25') - Decimal(str(anterior))
+    else:
+        # Los importes en distintas monedas no se suman.
+        assert importe is None and nuevo_importe is None
 
 
 def test_catalogo_sustituido_no_reutiliza_revision_de_otra_historia(tmp_path):

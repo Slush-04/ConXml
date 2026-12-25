@@ -16,7 +16,7 @@ jobs:
   installer:
     runs-on: windows-latest
     env:
-      CONXML_EDITION: ${{ vars.CONXML_EDITION || 'trial' }}
+      CONXML_EDITION: trial
       CONXML_COMMERCIAL_CONFIG: config/licensing-commercial.json
     steps:
       - uses: actions/checkout@v4
@@ -83,27 +83,21 @@ jobs:
           New-Item -ItemType Directory -Path dist/manifest -Force | Out-Null
           $json = $manifest | ConvertTo-Json -Depth 4 -Compress
           [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'dist/manifest/ConXml-build-manifest.json'), $json, [System.Text.UTF8Encoding]::new($false))
+      - name: Transferir y verificar paquetes en R2 privado
+        shell: pwsh
+        env:
+          R2_TOKEN: ${{ secrets.R2_BUILD_TOKEN }}
+          R2_BUILD_ID: ${{ github.run_id }}
+          R2_BUILD_SHA: ${{ github.sha }}
+        run: |
+          if ($env:GITHUB_REF -ne 'refs/heads/main') { throw 'Solo se permite main' }
+          python scripts/paquetes_r2.py upload
       - uses: actions/upload-artifact@v4
         with:
           name: ConXml-Build-Manifest
           path: dist/manifest/ConXml-build-manifest.json
           if-no-files-found: error
           retention-days: 30
-      - name: Guardar diagnóstico de actualización
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ConXml-update-diagnostics
-          path: dist/update-smoke/**/*.log
-          if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ConXml-Windows-dist
-          path: |
-            dist/installer/*
-            dist/*.zip*
-          if-no-files-found: error
-          retention-days: 30
       - name: Compilación lista
         shell: pwsh
-        run: Write-Host "ConXml $env:CONXML_RELEASE_VERSION quedó como artefacto privado de Actions. No se publicó una Release."
+        run: Write-Host "Paquetes verificados en R2. Solo se compartió el manifiesto en Actions."

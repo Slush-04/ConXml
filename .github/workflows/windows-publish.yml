@@ -52,13 +52,13 @@ jobs:
             throw "El ID no corresponde a una compilación Windows exitosa de main."
           }
           "CONXML_BUILD_SHA=$($run.head_sha)" >> $env:GITHUB_ENV
-      - uses: actions/download-artifact@v4
-        with:
-          name: ConXml-Windows-dist
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ inputs.build_run_id }}
-          path: build-artifact
+      - name: Recuperar los paquetes originales desde R2
+        env:
+          R2_TOKEN: ${{ secrets.R2_READ_TOKEN }}
+          R2_BUILD_ID: ${{ inputs.build_run_id }}
+          R2_BUILD_SHA: ${{ env.CONXML_BUILD_SHA }}
+          CONXML_RELEASE_VERSION: ${{ inputs.version }}
+        run: python scripts/paquetes_r2.py download
       - name: Validar versión y hashes
         shell: pwsh
         env:

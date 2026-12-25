@@ -160,7 +160,8 @@ modulo.mostrar_introduccion = lambda parent: llamadas.append(parent) or True
 try:
     modulo.ConXmlApp.mostrar_ayuda(SimpleNamespace(master=raiz))
     ventana = next(w for w in raiz.winfo_children() if isinstance(w, ctk.CTkToplevel))
-    boton = next(w for w in ventana.winfo_children() if isinstance(w, ctk.CTkButton))
+    boton = next(w for grupo in ventana.winfo_children() for w in grupo.winfo_children()
+                 if isinstance(w, ctk.CTkButton) and w.cget('text') == 'Ver introducción')
     assert boton.cget('text') == 'Ver introducción'
     boton.invoke()
     assert llamadas == [raiz]

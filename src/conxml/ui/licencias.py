@@ -12,7 +12,7 @@ class LicenseView:
     def __init__(self, root, on_ready):
         self.root, self.on_ready = root, on_ready
         self.client = get_client()
-        self.title = 'Licencia comercial' if getattr(self.client, 'mode', '') == 'commercial' else 'Licencia de prueba'
+        self.title = 'Licencia de ConXml'
         if self.client.required:
             self.root.title(f'ConXml — {self.title}')
         self.window = None

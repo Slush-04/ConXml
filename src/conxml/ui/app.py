@@ -436,9 +436,19 @@ class ConXmlApp(ctk.CTkFrame):
                                     "No se pudo abrir el reproductor local de la introducción.",
                                     parent=self.master)
 
-        ctk.CTkButton(ventana, text="Ver introducción", command=ver_intro,
+        def reportar():
+            from conxml.ui.reportes import FormularioReporte
+            ventana.destroy()
+            FormularioReporte(self.master)
+
+        acciones = ctk.CTkFrame(ventana, fg_color="transparent")
+        acciones.pack(padx=28, pady=24, anchor="w")
+        ctk.CTkButton(acciones, text="Ver introducción", command=ver_intro,
                       fg_color=th.ACCION, hover_color=th.ACCION_HOVER,
-                      font=(th.FUENTE, th.TAM_BODY), height=38).pack(padx=28, pady=24, anchor="w")
+                      font=(th.FUENTE, th.TAM_BODY), height=38).pack(side="left")
+        ctk.CTkButton(acciones, text="Reportar un problema", command=reportar,
+                      fg_color=th.ACCION, hover_color=th.ACCION_HOVER,
+                      font=(th.FUENTE, th.TAM_BODY), height=38).pack(side="left", padx=(12, 0))
         ventana.after(100, ventana.lift)
 
     def actualizar_cotejo(self):

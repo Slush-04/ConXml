@@ -1,4 +1,4 @@
-"""Actualizaciones voluntarias desde Releases públicos, nunca desde commits.
+"""Actualizaciones voluntarias desde publicaciones estables y betas autorizadas, nunca desde commits.
 
 Soporta actualización directa mediante paquete ZIP (conxml.exe y conxml-cli.exe)
 con firma Ed25519 y validación SHA-256, reemplazo seguro mediante helper desacoplado, rollback
@@ -10,6 +10,7 @@ from __future__ import annotations
 from conxml.telemetria import technical_diagnostic
 
 import hashlib
+import json
 import os
 import platform
 import re
@@ -56,6 +57,7 @@ class Release:
     kind: str = "zip"  # "zip" para reemplazo directo o "installer" para setup interactivo
     notes: str = ""
     signature: bytes = b""
+    beta: bool = False
 
 
 # Esperar también al bootloader onefile y al CLI; el PID de la GUI no basta.
@@ -549,6 +551,61 @@ class Updater:
     def check(self) -> Release | None:
         if not self.demo and (sys.platform != "win32" or platform.machine().lower() not in {"amd64", "x86_64"}):
             return None
+        if self.demo:
+            return self._public_release()
+        beta = self._beta_release()
+        try:
+            stable = self._public_release()
+        except UpdateError:
+            if beta is None:
+                raise
+            return beta
+        if beta and (not stable or version_tuple(beta.version) > version_tuple(stable.version)):
+            return beta
+        return stable
+
+    def _beta_release(self):
+        from conxml import licensing_client as lc
+        from conxml.licencias import LicenseError
+        try:
+            client = lc.get_client()
+            if not client.required or not client.allowed():
+                return None
+            result = lc.request_json(client.url, '/v1/updates',
+                                     {'device_id': client.record['device_id']}, client.record['token'])
+        except LicenseError:
+            # Servidores anteriores y licencias sin acceso conservan el canal público.
+            return None
+        if result.get('beta') is None:
+            return None
+        signature = json.dumps(result['beta']).encode()
+        try:
+            data = verify_signature(signature, self.trusted_keys, expected={'kind': 'zip', 'repository': REPOSITORY})
+        except SignatureError as exc:
+            raise UpdateError('No se pudo verificar la firma de la beta.') from exc
+        version = data['version']
+        if version_tuple(version) <= version_tuple(self.current):
+            return None
+        return Release(version, client.url + '/v1/updates/' + version, data['sha256'], data['size'],
+                       data['name'], signature=signature, beta=True, notes='Beta privada de ConXml')
+
+    def _package_response(self, release):
+        if not release.beta:
+            return self._get(release.url, asset=True, stream=True)
+        from conxml.licensing_client import get_client
+        client = get_client()
+        url = client.url + '/v1/updates/' + release.version
+        if not client.required or not client.allowed() or release.url != url or not url.startswith('https://'):
+            raise UpdateError('La beta ya no está autorizada para este equipo.')
+        response = requests.post(url, json={'device_id': client.record['device_id']},
+                                 headers={'Authorization': 'Bearer ' + client.record['token']},
+                                 timeout=(5, 30), stream=True, allow_redirects=False)
+        if response.status_code != 200:
+            response.close()
+            raise UpdateError('La beta no está disponible. Vuelve a consultar las actualizaciones.')
+        return response
+
+    def _public_release(self):
         try:
             import json
             raw = self._document(self.demo or LATEST_URL)
@@ -625,7 +682,7 @@ class Updater:
         total = 0
         digest = hashlib.sha256()
         try:
-            with os.fdopen(fd, "wb") as output, self._get(release.url, asset=True, stream=True) as response:
+            with os.fdopen(fd, "wb") as output, self._package_response(release) as response:
                 response.raise_for_status()
                 for block in response.iter_content(256 * 1024):
                     total += len(block)
