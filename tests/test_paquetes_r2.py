@@ -52,3 +52,20 @@ def test_actions_only_exposes_manifest():
     assert 'ConXml-Windows-dist' not in s and 'dist/update-smoke/' not in s
     assert s.count('actions/upload-artifact') == 1
     assert 'path: dist/manifest/ConXml-build-manifest.json' in s
+
+
+def test_subida_por_partes(monkeypatch):
+    storage = transfer.__globals__['Storage']()
+    calls = []
+    def request(method, key, body, **options):
+        calls.append((method, key, body, options))
+        return io.BytesIO()
+    monkeypatch.setattr(storage, 'request', request)
+    class Source(io.BytesIO):
+        def read(self, size):
+            assert size == 64 * 1024 * 1024
+            return super().read(3)
+    storage.put_object(Bucket='conxml-paquetes', Key='sample', Body=Source(b'12345'), IfNoneMatch='*')
+    assert [(m, b, opts['index']) for m, _, b, opts in calls] == [
+        ('PUT', b'123', 0), ('PUT', b'45', 1), ('POST', b'', 2)]
+    assert len({opts['upload'] for _, _, _, opts in calls}) == 1

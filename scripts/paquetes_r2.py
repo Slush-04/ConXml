@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import secrets
 
 
 def transfer(client, bucket, folder, version, run_id, commit, *, upload):
@@ -59,15 +60,17 @@ def transfer(client, bucket, folder, version, run_id, commit, *, upload):
 
 class Storage:
     """Servicio de paquetes sin redirecciones ni acceso a la base de licencias."""
-    def request(self, method, key, body=None):
+    def request(self, method, key, body=None, *, upload=None, index=None):
         from http.client import HTTPSConnection
         headers = {'Authorization': 'Bearer ' + os.environ['R2_TOKEN'], 'Connection': 'close'}
+        if upload:
+            headers.update({'X-Upload': upload, 'X-Index': str(index)})
         if body is not None:
             headers['Content-Length'] = str(len(body) if isinstance(body, bytes) else os.fstat(body.fileno()).st_size)
         conn = HTTPSConnection('conxml-build-storage.slush04-conxml.workers.dev', timeout=180)
         conn.request(method, '/' + key, body, headers)
         response = conn.getresponse()
-        if response.status != (201 if method == 'PUT' else 200):
+        if response.status != (201 if method != 'GET' else 200):
             response.close()
             if response.status == 412:
                 raise FileExistsError(key)
@@ -77,7 +80,15 @@ class Storage:
     def put_object(self, *, Bucket, Key, Body, IfNoneMatch):
         if Bucket != 'conxml-paquetes' or IfNoneMatch != '*':
             raise ValueError('Operación no permitida')
-        self.request('PUT', Key, Body).close()
+        if isinstance(Body, bytes):
+            self.request('PUT', Key, Body).close()
+            return
+        upload = secrets.token_hex(16)
+        count = 0
+        while block := Body.read(64 * 1024 * 1024):
+            self.request('PUT', Key, block, upload=upload, index=count).close()
+            count += 1
+        self.request('POST', Key, b'', upload=upload, index=count).close()
 
     def get_object(self, *, Bucket, Key):
         return {'Body': self.request('GET', Key)}
