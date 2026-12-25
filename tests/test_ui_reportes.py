@@ -25,6 +25,11 @@ def test_formulario_edicion_cancelacion_y_reintento(monkeypatch):
         ayuda = next(w for w in root.winfo_children() if isinstance(w, ctk.CTkToplevel))
         boton = next(w for frame in ayuda.winfo_children() for w in frame.winfo_children()
                      if isinstance(w, ctk.CTkButton) and w.cget('text') == 'Reportar un problema')
+        # En Windows CTkToplevel termina de mostrarse en eventos posteriores.
+        limite = time.monotonic() + 4
+        while not boton.winfo_ismapped() and time.monotonic() < limite:
+            root.update()
+            time.sleep(.01)
         assert boton.winfo_ismapped()
         boton.invoke()
         form = next(w for w in root.winfo_children() if isinstance(w, FormularioReporte))
