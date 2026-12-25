@@ -1,5 +1,8 @@
 # Windows x64, Python 3.13 x64 e Inno Setup 6.3+.
-param([string]$ISCC = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")
+param(
+    [string]$ISCC = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    [switch]$SoloPruebas
+)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
@@ -35,6 +38,7 @@ if ($LASTEXITCODE -ne 0) {
     }
     throw "Fallaron las pruebas."
 }
+if ($SoloPruebas) { return }
 & "$PSScriptRoot\build_exe.ps1"
 $version = & $py -c 'from conxml import __version__; print(__version__)'
 
