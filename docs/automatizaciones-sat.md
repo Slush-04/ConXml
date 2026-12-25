@@ -1,33 +1,23 @@
-# Automatizaciones SAT propuestas
+# Automatizaciones SAT
 
-Revisión del código y documentación oficial: 13 de octubre de 2026.
+Elige el flujo según lo que necesites obtener. Una solicitud de metadatos aporta un inventario de comprobantes. Para abrir un CFDI o generar su PDF necesitas el XML.
 
-| Prioridad | Proceso | Qué ahorra | Estado en ConXml |
-|---|---|---|---|
-| 1 | Descarga incremental de emitidos y recibidos por cliente | Elegir repetidamente RFC, dirección y fechas | Solicitud, seguimiento y recuperación existen. Falta programar nuevas solicitudes por cliente/periodo. |
-| 2 | Revisar cancelaciones y estatus de CFDI periódicamente | Consultar folios manualmente y repetir consultas sin necesidad | Consulta en lotes y caché existen. Falta agenda y resumen de cambios. |
-| 3 | Descargar metadata y compararla contra UUID locales | Detectar comprobantes ausentes y diferencias de estatus | Función nueva: el cliente actual solicita CFDI, no metadata. |
-| 4 | Importar y organizar automáticamente paquetes descargados | Mover archivos y cargarlos de nuevo al visor | Disponible cuando se elige organizar XML e importar. |
-| 5 | Cola diaria/semanal para varios clientes | Ejecutar importar, validar y exportar por cliente | Motor semanal por comandos existente; falta pantalla de cola y programación. |
-| 6 | Reporte final de anomalías, Excel y respaldo | Preparar entregables y revisar carpetas al terminar | Exportación y respaldo existen; falta encadenarlos y mostrar resumen por cliente. |
+| Objetivo | Dónde iniciar | Qué continúa automáticamente | Cuándo intervenir |
+| --- | --- | --- | --- |
+| Descargar XML de un intervalo | [Descargas SAT](descarga_xml.md) | Con la aplicación abierta y el seguimiento activo se comprueban folios y se recuperan paquetes. | Reactiva el seguimiento después de cerrar ConXml. Para buscar REP posteriores, indica una fecha de corte adicional. |
+| Obtener XML con horario | [Configuración → Descarga SAT periódica](configuraciones/descarga-sat-periodica.md) | El ejecutor del sistema solicita, revisa e importa por cliente, incluso con la interfaz cerrada. | Autoriza la firma del cliente en el equipo y revisa los envíos inciertos. |
+| Comparar el mes contra el SAT | [Conciliación SAT](uso.md#conciliación-sat) | Después de solicitar metadatos se comprueban los folios y se compara el inventario con el catálogo. | Elige qué XML recuperar y revisa las diferencias. |
+| Completar el año | [Visor fiscal SAT](uso.md#completar-el-ejercicio) | El plan retoma folios y solicita meses faltantes para emitidos y recibidos. | Revisa excepciones y fuentes manuales. La recuperación de XML se inicia por separado. |
+| Procesar carpetas de varios clientes | [Comando semanal](uso.md#proceso-semanal-por-cliente) | Una ejecución encadena importación, estatus y exportación. | Prepara la configuración y ejecuta la cola para el periodo elegido. |
+| Comprobar bandejas | [Buzón Tributario](buzon-tributario.md) | El piloto intenta leer los dos conteos en una sesión temporal. | Selecciona el RFC y confirma la lectura completa o registra el fallo. |
 
-El SAT documenta recuperación de XML emitidos/recibidos y metadata, con autenticación
-mediante e.firma para el Web Service. La metadata incluye UUID, RFC, fechas, total,
-estado y fecha de cancelación. Compararla con el catálogo es una propuesta de
-ConXml basada en esos campos, no un servicio adicional prestado por el SAT.
+## Qué ocurre al cambiar de pantalla o cerrar
 
-La descarga ya acepta solicitudes y sigue las pendientes mientras ConXml permanece
-abierto y la e.firma está activada. Trabajar con la aplicación cerrada requiere un
-proceso en segundo plano y una forma acordada de proteger las credenciales en el
-sistema. Actualmente no se guarda la contraseña de la e.firma.
+- En Descargas SAT, el acceso manual vence tras 30 minutos de inactividad por cliente. El seguimiento de folios, mientras siga activo, puede continuar después de que venza ese acceso. Se detiene al cerrar la aplicación.
+- El seguimiento de metadatos permite navegar por otras pantallas del mismo cliente. Termina al completar el trabajo, agotar los 30 minutos de sesión, cambiar de cliente o cerrar ConXml. Tras tres errores consecutivos de consulta de un folio, usa **Consultar avance**. El plan anual ofrece **Retomar seguimiento**.
+- La descarga periódica utiliza su propia autorización y horario. Para ejecutarse con la ventana cerrada necesita el equipo encendido, sesión de usuario iniciada y conexión. Sus frecuencias diaria, semanal y mensual cubren intervalos diferentes.
+- La clasificación de **Entrada fiscal** y la revisión de certificados son tareas locales mientras ConXml está abierto. Consulta [Servicios del SAT](uso.md#servicios-del-sat).
 
-Recomendación: implementar primero una cola visible con periodos por cliente,
-reintentos, recuperación de paquetes, importación y resumen. Añadir después la
-comparación por metadata y la agenda con ConXml cerrado. No se ha implementado
-ninguna automatización nueva como parte de esta revisión.
+## Antes de repetir una solicitud
 
-Fuentes oficiales:
-
-- [SAT: consulta y recuperación de comprobantes](https://wwwmatnp.sat.gob.mx/consultas/42968/consulta-y-recuperacion-de-comprobantes-(nuevo)).
-- [SAT: servicio de solicitud de descarga masiva](https://www.sat.gob.mx/cs/Satellite?blobcol=urldata&blobkey=id&blobtable=MungoBlobs&blobwhere=1461175195160&ssbinary=true).
-- [SAT: documentación del servicio de consulta CFDI](https://www.sat.gob.mx/minisitio/Factura/documentos/cancelacion/ar_consulta_cfdi.pdf).
+Consulta **Descargas SAT → Solicitudes de este cliente**. Si hay un folio activo, revisa ese folio. Si quedó un envío incierto, confirma primero si se recibió. Un envío sin respuesta no demuestra que el SAT lo haya descartado. Consulta [historial y recuperación](descarga_xml.md#historial-y-recuperación) para interpretar tramos y paquetes.

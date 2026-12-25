@@ -214,8 +214,6 @@ class PaginaDesplazable(ctk.CTkScrollableFrame):
         # la página completa, incluso si el puntero está sobre una tarjeta.
         if isinstance(event.widget, ttk.Scrollbar):
             return False
-        if isinstance(event.widget, ttk.Treeview) and event.widget.yview() != (0.0, 1.0):
-            return False
         if not self._check_if_valid_scroll(event.widget):
             return False
         return self._parent_canvas.yview() != (0.0, 1.0)

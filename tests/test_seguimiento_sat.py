@@ -130,3 +130,44 @@ def test_revision_automatica_procesa_pendiente_y_vuelve_a_programarse(tmp_path, 
     PantallaDescargas._revision_automatica(pantalla)
     assert llamadas == [(datos["rfc"], "SOL1")]
     assert programaciones == [True]
+
+
+def test_5002_mes_quincena_semana_sin_reenvios(tmp_path):
+    from conxml.sat.seguimiento import solicitud_existente, _division_completa
+
+    db = tmp_path / "catalogo.db"
+    mes = _solicitud(db)
+    envios = []
+
+    def solicitar(filtro):
+        envios.append(filtro)
+        return RespuestaSAT(id_solicitud=f"F{len(envios)}", cod_estatus="5000")
+
+    sat = SimpleNamespace(solicitar=solicitar, verificar=lambda *_: RespuestaSAT(
+        estado=5, codigo_estado_solicitud="5002", cod_estatus="5000"))
+    for folio in ("SOL1", "F2", "F2", "F3", "SOL1"):
+        with Catalogo(db) as cat:
+            datos = dict(cat.obtener_solicitud_descarga(folio))
+        procesar_solicitud(sat, db, datos, Config())
+    assert [(f.fecha_inicial.day, f.fecha_final.day) for f in envios] == [
+        (1, 14), (15, 29), (15, 21), (22, 28), (29, 29)]
+    with Catalogo(db) as cat:
+        assert solicitud_existente(cat, mes["cliente"], envios[1])["estado"] == 5
+        cat.conn.execute("UPDATE solicitudes_descarga SET estado=3, recuperado=1 WHERE id_sat='F1'")
+        assert solicitud_existente(cat, "C1", envios[0])["recuperado"]
+        cat.conn.execute("UPDATE solicitudes_descarga SET recuperado=1 WHERE id_sat IN ('F3','F4')")
+        assert not _division_completa(cat.conn, "SOL1")
+        cat.conn.execute("UPDATE solicitudes_descarga SET recuperado=1 WHERE id_sat='F5'")
+        assert _division_completa(cat.conn, "SOL1")
+        envios[0].direccion = "Recibidos"
+        assert solicitud_existente(cat, "C1", envios[0]) is None
+
+
+@pytest.mark.parametrize("dias", [14, 15, 16])
+def test_semanas_cubren_quincena_exacta(dias):
+    from datetime import date
+    from conxml.sat.seguimiento import _tramos
+
+    tramos = _tramos(date(2026, 8, 1), date(2026, 8, dias))
+    assert all((b - a).days < 7 for a, b in tramos)
+    assert [d for a, b in tramos for d in range(a.day, b.day + 1)] == list(range(1, dias + 1))

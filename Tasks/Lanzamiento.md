@@ -1,10 +1,19 @@
 # ConXml · Preparación comercial
 
-**Dictamen del 12 de diciembre de 2026 — No distribuir aún.** Autorizado técnicamente para continuar ensayos locales con datos ficticios. La compilación comercial probada usa una clave temporal y un dominio de ejemplo. No puede activar licencias de clientes. Versión revisada 0.2.32 en macOS ARM64.
+El repositorio es público y la [versión v0.3.0 para Windows x64](https://github.com/Slush-04/ConXml/releases/tag/v0.3.0) ya está publicada. Las fuentes de desarrollo conservan la versión `0.2.32`. Para identificar una candidata usa el commit, la plataforma, la edición y el SHA-256 de cada paquete.
 
-[Pruebas previas a distribuir](Pruebas-distribucion.md) · [Detalle de cambios](Operaciones.md) · [Pruebas y resultados](Evidencia.md) · [Guía del piloto](Piloto.md) · [Integración del administrador](../../ConXml-UpdateManager-main/docs/verificacion-conxml.md)
+[Cambios posteriores a v0.3.0](../docs/cambios.md) · [Pruebas previas a distribuir](Pruebas-distribucion.md) · [Operaciones](Operaciones.md) · [Evidencia histórica](Evidencia.md) · [Guía del piloto](Piloto.md) · [Integración del administrador](../docs/flujo-administrador.md)
 
-## Tablero de ocho fases
+## Próxima candidata
+
+- [ ] Identificar los paquetes que contienen los cambios de `main` y registrar sus datos de compilación y firma.
+- [ ] Repetir los [casos de regresión](Pruebas-distribucion.md#regresión-de-los-cambios-en-desarrollo) por plataforma. Anotar los resultados, las omisiones y las incidencias en una ficha nueva.
+- [ ] En Windows, comprobar la actualización desde v0.3.0 con un catálogo ficticio y cotejar los archivos, la selección y los totales tras el reinicio. Consultar la [guía del instalador](../docs/instalador-actualizaciones.md).
+- [ ] Revisar los pendientes comerciales y técnicos del tablero con los responsables antes de ampliar el piloto.
+
+## Tablero histórico de ocho fases
+
+**Dictamen del 12 de diciembre de 2026 para la candidata comercial 0.2.32 en macOS ARM64.** Se limitó la distribución a ensayos locales con datos ficticios. La compilación probada usa una clave temporal y un dominio de ejemplo. No puede activar licencias de clientes. Los estados y las casillas de este tablero corresponden a ese corte. La [sesión del 19 de diciembre](Pruebas-distribucion.md#evidencia-de-la-sesión-del-19-de-diciembre-de-2026) recoge pruebas posteriores.
 
 P0 bloquea la entrega pública. P1 debe resolverse antes de ampliar el piloto. Una prueba local aprobada no acredita el entorno de producción.
 
@@ -19,7 +28,7 @@ P0 bloquea la entrega pública. P1 debe resolverse antes de ampliar el piloto. U
 | 7. Distribución | P0 | Pendiente de Windows | Instalación limpia, actualización, desconexión y recuperación en cada sistema ofrecido. |
 | 8. Lanzamiento | P0 | Retenido | Piloto concluido, incidencias críticas cerradas, versión y publicación autorizadas. |
 
-## Pendientes por fase y responsable
+## Pendientes registrados en ese corte por fase y responsable
 
 ### 1 · Licencias
 

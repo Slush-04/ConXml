@@ -93,6 +93,7 @@ def limpiar_vencidas(config: Config, db_path: Path, ahora: datetime | None = Non
             elif carpeta.exists():
                 shutil.rmtree(carpeta)
             cat.conn.execute('DELETE FROM sat_solicitudes_periodicas WHERE id_sat = ?', (solicitud,))
+            cat.conn.execute('DELETE FROM sat_periodos_rep WHERE id_sat = ?', (solicitud,))
             cat.conn.execute('DELETE FROM solicitudes_descarga WHERE id_sat = ?', (solicitud,))
         cat.commit()
     return len(filas)

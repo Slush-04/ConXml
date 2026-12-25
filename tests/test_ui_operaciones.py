@@ -46,14 +46,34 @@ def esperar(app, condicion):
     assert condicion()
 
 
-def test_actualizacion_visible_con_menu_expandido_y_ruta_larga(app):
+def test_actualizacion_solo_visible_con_nueva_version(app, monkeypatch):
     app.master.update()
     boton = app.actualizaciones.button
     assert not hasattr(app, "_lbl_db_ruta")
     assert app._lbl_cliente.cget("text") == "Cliente prueba"
-    assert boton.winfo_viewable()
+    control = app.actualizaciones
+    assert not boton.winfo_viewable() and control.animacion is None
+    control.queue.put((SimpleNamespace(version="9.0.1", size=1024), None, False))
+    esperar(app, boton.winfo_viewable)
+    assert boton.cget("text") == "Actualizar"
+    inicial = boton.cget("image")
+    esperar(app, lambda: boton.cget("image") is not inicial)
     assert boton.winfo_rooty() + boton.winfo_height() <= app.master.winfo_rooty() + app.master.winfo_height()
-    assert boton.winfo_rooty() < app._lbl_version.winfo_rooty()
+    app.alternar_sidebar()
+    app.master.update()
+    assert boton.winfo_viewable() and not boton.cget("text") and boton.cget("image")
+    control._show_tip(None)
+    assert "9.0.1" in control.tooltip.cget("text")
+    preguntas = []
+    monkeypatch.setattr("tkinter.messagebox.askyesno", lambda titulo, texto, **kw: preguntas.append(texto))
+    boton.invoke()
+    assert "9.0.1" in preguntas[0]
+    app.alternar_sidebar()
+    app.master.update()
+    assert boton.cget("text") == "Actualizar"
+    control.queue.put((None, None, False))
+    esperar(app, lambda: not boton.winfo_viewable())
+    assert control.animacion is None
     assert app._zona_nav._parent_canvas.winfo_height() > 50
 
 

@@ -240,7 +240,13 @@ class ClienteDescargaSAT:
         respuesta = self._post(ENDPOINT_DESCARGA, ACTION_DESCARGA, _envolver(root), token)
         contenido = _buscar_texto(respuesta, "Paquete") or _buscar_texto(respuesta, "PaqueteB64")
         if not contenido:
-            raise ErrorDescargaSAT(_mensaje_fault(respuesta) or "El SAT no devolvió el archivo ZIP del paquete.")
+            codigo = _buscar_texto(respuesta, "CodEstatus")
+            mensaje = _buscar_texto(respuesta, "Mensaje") or _mensaje_fault(respuesta)
+            if codigo or mensaje:
+                error = ErrorDescargaSAT(f"Descarga SAT {codigo} · {mensaje or 'Paquete sin ZIP'}")
+                error.codigo_paquete = codigo
+                raise error
+            raise ErrorDescargaSAT("El SAT no devolvió el archivo ZIP del paquete.")
         try:
             return base64.b64decode("".join(contenido.split()), validate=True)
         except (binascii.Error, ValueError) as exc:

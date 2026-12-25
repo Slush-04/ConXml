@@ -77,10 +77,11 @@ def test_boveda_busca_fecha_pago_fuera_de_carpetas_y_filtra_cada_pago(tmp_path, 
         destino = exportar_pagos(cat, tmp_path / "pagos.xlsx", "A", True)
         wb = load_workbook(destino, read_only=True)
         try:
-            filas = list(wb["Pagos"].iter_rows(min_row=2, values_only=True))
+            titulos, *datos = wb["Conciliación"].values
+            filas = [dict(zip(titulos, f)) for f in datos if f[titulos.index("UUID REP")]]
             assert len(filas) == 2
-            assert all(str(f[6]).startswith(pago) for f in filas)
-            assert all(str(f[4]).startswith(emision) for f in filas)
+            assert all(str(f["Fecha de pago"]).startswith(pago) for f in filas)
+            assert all(str(f["Emisión REP"]).startswith(emision) for f in filas)
             assert list(wb["Resumen"].values)[1][2:4] == (1, 300)
         finally:
             wb.close()
@@ -123,22 +124,24 @@ def variable(valor):
     return SimpleNamespace(get=lambda: valor)
 
 
-@pytest.mark.parametrize("ampliar,tipo,fin", [(False, "Todos", date(2026, 11, 30)), (True, "Todos", date(2026, 12, 10))])
-def test_solicitud_ampliada_envia_emision_y_tipo_rep(ampliar, tipo, fin):
+@pytest.mark.parametrize("ampliar,tipo,fin", [(False, "Todos", None), (True, "Todos", date(2026, 12, 10))])
+def test_solicitud_ampliada_conserva_principal_y_separa_corte(ampliar, tipo, fin):
     pantalla = SimpleNamespace(
         _desde=variable("01/11/2026"), _hasta=variable("30/11/2026"),
         _tipo=variable(tipo), _direccion=variable("Recibidos"),
         _ampliar_pagos=variable(ampliar), _emitidos_hasta=variable("10/12/2026"),
     )
-    filtro = PantallaDescargas._filtro_solicitud(pantalla, "EKU9003173C9")
+    filtro, corte = PantallaDescargas._filtros_solicitud(pantalla, "EKU9003173C9")
     assert filtro.fecha_inicial == date(2026, 11, 1)
-    assert filtro.fecha_final == fin
-    assert filtro.tipo_comprobante == ("P" if ampliar else "")
+    assert filtro.fecha_final == date(2026, 11, 30)
+    assert filtro.tipo_comprobante == ""
+    assert corte == fin
     assert pantalla._hasta.get() == "30/11/2026"
 
 
 @pytest.mark.parametrize("desde,hasta,ampliado", [
     ("01/11/2026", "30/11/2026", "29/11/2026"),
+    ("01/11/2026", "30/11/2026", "30/11/2026"),
     ("01/11/2026", "30/11/2026", "invalida"),
     ("30/11/2026", "01/11/2026", "10/12/2026"),
 ])
@@ -148,7 +151,7 @@ def test_descarga_rechaza_rangos_incorrectos(desde, hasta, ampliado):
         _direccion=variable("Emitidos"), _ampliar_pagos=variable(True), _emitidos_hasta=variable(ampliado),
     )
     with pytest.raises(ErrorDescargaSAT):
-        PantallaDescargas._filtro_solicitud(pantalla, "EKU9003173C9")
+        PantallaDescargas._filtros_solicitud(pantalla, "EKU9003173C9")
 
 
 def esperar(root, listo):
@@ -213,7 +216,8 @@ def test_ui_boveda_y_todas_las_vistas_respetan_periodo_del_pago(tmp_path, monkey
         destino = visor._run_exportar(tmp_path / "vista.xlsx", "A", filtros=visor._capturar_filtros())
         wb = load_workbook(destino, read_only=True)
         try:
-            assert wb["Pagos"].max_row == 3
+            assert wb["Pagos"].max_row == 4  # encabezado, pago, USD y conversión a MXN
+            assert wb["Conciliación"].max_row == 5
         finally:
             wb.close()
         assert not avisos

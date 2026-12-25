@@ -234,9 +234,19 @@ def test_seleccion_sat_es_fila_e_icono_accion(tmp_path, monkeypatch):
         assert tabla.sheet.MT.xview()==(0.0,1.0)
         assert len(tabla.sheet.MT.find_withtag('conxml_bajar'))==1
         llamadas=[];pantalla._bajar=llamadas.append
-        x=(tabla.sheet.MT.col_positions[6]+tabla.sheet.MT.col_positions[7])/2
+        x=(tabla.sheet.MT.col_positions[-2]+tabla.sheet.MT.col_positions[-1])/2
         pantalla._clic_bajar(SimpleNamespace(widget=tabla.sheet.MT,x=x,y=10))
         assert llamadas==['SOL']
+        pantalla._renderizar_historial([dict(id_sat=f'folio-{i}', fecha_inicial='2026-11-01',
+            fecha_final='2026-11-30', direccion='Recibidos', estado=3, numero_cfdis=66,
+            mensaje='Catálogo: 1 de 2 REP con pago del 01/11/26 al 30/11/26. Solicitud Aceptada', cod_estatus='5000') for i in range(28)])
+        root.update()
+        assert tabla.sheet.MT.winfo_height() >= 300
+        tabla._seleccionar_fila(SimpleNamespace(widget=tabla.sheet.MT,x=20,y=10))
+        root.update()
+        assert tabla.set('folio-0', 'estado') == 'Terminada'
+        assert tabla.set('folio-0', 'mensaje').startswith('Catálogo: 1 de 2 REP')
+        assert pantalla._detalle_historial.cget('text').endswith('Solicitud Aceptada')
     finally:
         root.destroy()
 
@@ -266,3 +276,24 @@ def test_revision_cada_dos_horas_y_rango_invalido():
     plan['revisar']['fin'] = '08:00'
     with pytest.raises(ValueError):
         validar_plan(plan)
+
+
+def test_historial_mezcla_fechas_de_descargas_y_conciliacion(tmp_path, monkeypatch):
+    import customtkinter as ctk
+    from types import SimpleNamespace
+    from conxml.ui.pantalla_descargas import PantallaDescargas
+    monkeypatch.setenv("CONXML_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("conxml.conciliacion.solicitudes", lambda *_: [
+        ("2026-07", "Emitidos", "CFDI", "medio", "Completada", "2026-12-24T13:30:48.230", 26)])
+    root = ctk.CTk()
+    try:
+        panel = PantallaDescargas(root, SimpleNamespace(cliente_actual="KCH"))
+        fila = dict(fecha_inicial="2026-07-01", fecha_final="2026-07-31", estado=3,
+                    direccion="Emitidos", numero_cfdis=26, mensaje="Lista", cod_estatus="5000")
+        panel._renderizar_historial([dict(fila, id_sat="anterior", creada_en="2026-12-24T13:30:43"),
+                                    dict(fila, id_sat="nueva", creada_en="2026-12-24T13:30:58")])
+        t = panel._tabla
+        assert [t.set(i, "id") for i in t.get_children()] == ["nueva", "medio", "anterior"]
+        assert t.set("nueva", "fecha_solicitud") == "24/12/2026 13:30:58"
+    finally:
+        root.destroy()

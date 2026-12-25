@@ -1,8 +1,6 @@
 # Organización del repositorio
 
-Revisión del 18 de octubre de 2026. El repositorio activo conserva aplicación,
-pruebas, herramientas de distribución, configuración pública, documentación
-vigente y la página web. No se reescribió el historial de Git.
+La aplicación, las pruebas, la documentación y la web se versionan juntas. Los datos de cada instalación tienen una [estructura independiente](arquitectura.md#directorios-y-respaldos).
 
 ## Carpetas activas
 
@@ -10,12 +8,14 @@ vigente y la página web. No se reescribió el historial de Git.
 | --- | --- |
 | `src/conxml/` | Código y recursos que utiliza la aplicación. |
 | `tests/` | Pruebas y muestras sintéticas; se conservan para mantenimiento. |
-| `scripts/` | Compilación, versiones, firmas, pruebas de instalación y empaquetado web. |
+| `scripts/` | Compilación, versiones, firmas, pruebas de instalación, empaquetado web y mediciones del catálogo y la tabla. |
 | `installer/` | Configuración del instalador Windows. |
 | `config/` | Configuración pública de distribución; no claves privadas. |
 | `data/configuraciones/` | Configuraciones predeterminadas versionadas. |
 | `web/` | HTML, CSS, JavaScript y recursos finales de la página. |
-| `docs/` | Guías de uso, arquitectura, seguridad y publicación. |
+| `docs/` | [Guías vigentes](README.md), [cambios en desarrollo](cambios.md) y antecedentes de distribución. |
+| `Tasks/` | Plan de lanzamiento, piloto, evidencia fechada y utilidades de comprobación. |
+| `REVISION_CODEX_CONCILIACION.md` | [Criterios de conciliación y seguimiento de folios](../REVISION_CODEX_CONCILIACION.md). |
 | `.github/workflows/` | Compilación, publicación y alojamiento actual de la web. |
 
 Los datos de trabajo, entornos, `build/`, `dist/` y registros permanecen en disco y
@@ -54,7 +54,4 @@ el destino a la ruta original. Comprueba que no haya archivos nuevos antes de
 sobrescribir. El archivo externo no se incluye en un clon de GitHub; conserva una
 copia privada si quieres disponer de él en otro equipo.
 
-Los movimientos locales se reflejarán en GitHub cuando se confirme y publique el
-cambio correspondiente. Retirar archivos de la revisión actual no los elimina de
-commits antiguos. El respaldo de la organización anterior del 12 de octubre
-permanece en `../ConXml-respaldo-orden-2026-10-12/`.
+El traslado original corresponde al 18 de octubre de 2026. Retirar archivos de la revisión actual conserva su historial en Git. El respaldo de la organización anterior del 12 de octubre se identificó como `../ConXml-respaldo-orden-2026-10-12/`.

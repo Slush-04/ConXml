@@ -21,7 +21,7 @@ Selecciona un RFC y pulsa **Consultar bandejas**. Elige el modo de acceso en el 
 - **No** abre un perfil temporal visible. Inicia sesión personalmente y entra en **Mis expedientes → Mis notificaciones**.
 - **Cancelar** sale sin iniciar la consulta.
 
- No abras las filas ni sus documentos. ConXml intenta comprobar el RFC y el indicador de pendientes dos veces. ConXml navega en la misma pestaña a la ruta fija del listado Mis comunicados. Si el SAT redirige la consulta, sigue la indicación de la barra inferior solo si la sesión sigue activa con el mismo titular.
+No abras las filas ni sus documentos. ConXml intenta comprobar el RFC y el indicador de pendientes dos veces. ConXml navega en la misma pestaña a la ruta fija del listado Mis comunicados. Si el SAT redirige la consulta, sigue la indicación de la barra inferior solo si la sesión sigue activa con el mismo titular.
 
 La vista real de Mensajes de interés muestra «Mensajes no leídos», «No existe información» y «Mensajes leídos» cuando la primera sección está vacía. ConXml exige esas tres marcas consecutivas en el marco visible del SAT y dos lecturas estables. Valida el RFC en notificaciones y compara el nombre del titular en las dos páginas. El encabezado de comunicados observado carece de un RFC independiente. Si hay filas sin contador verificable, la revisión queda pendiente de comprobación manual. El caso con contador explícito y destinatario solo se ha probado con datos sintéticos.
 
@@ -45,34 +45,23 @@ Una fila puede contar como pendiente y fallida al mismo tiempo. La hora indica c
 ## Arquitectura y datos
 
 - El menú en `ui/app.py` carga `ui/pantalla_buzon.py`. Se reutiliza PanelFiscal y la tabla con búsqueda y desplazamiento. Cada selección conserva clave, RFC y nombre. El navegador externo recibe únicamente la URL pública fija.
-- `sat/buzon.py` crea bajo demanda la tabla SQLite `buzon_revisiones` y un índice por cliente, RFC e identificador en el catálogo existente. Cada fila incluye id, cliente, RFC normalizado, fecha UTC, origen Manual y dos enteros entre 0 y 999999 o dos valores nulos para un fallo. Se presenta la hora local del equipo.
+- `sat/portal_buzon.py` abre el navegador aislado, controla la sesión y dirige la consulta a las bandejas. `sat/lector_buzon.py` interpreta las señales visibles para identificar al titular y extraer los conteos.
+- `sat/buzon.py` crea bajo demanda la tabla SQLite `buzon_revisiones` y un índice por cliente, RFC e identificador en el catálogo existente. Cada fila incluye id, cliente, RFC normalizado, fecha UTC, origen Manual o Asistida y dos enteros entre 0 y 999999 o dos valores nulos para un fallo. Se presenta la hora local del equipo.
 - La escritura valida que el cliente siga activo y conserve su RFC dentro de una transacción con punto de recuperación. La consulta obtiene el intento más reciente y la última lectura completa por separado. Un cambio de RFC separa los registros históricos y no los traslada al nuevo RFC.
 - El módulo no guarda contraseñas ni documentos. El perfil de consulta es temporal. El navegador externo administra su propia sesión. El catálogo contiene información fiscal identificable. Restringir el acceso al equipo y a las copias según las políticas del despacho. La bitácora carece de identidad individual de operador y de garantías contra cambios directos a SQLite.
 - Antes de desplegar, respaldar y probar la restauración del catálogo en una copia. Para revertir la interfaz, volver a la compilación anterior y conservar la tabla adicional. No sobrescribir datos posteriores con una copia antigua. Validar compatibilidad de la versión anterior en un entorno de prueba.
 
-## Siguientes entregas y criterios de decisión
+## Qué se ha comprobado en el piloto
 
-### 1. Piloto de lectura
+El botón **Consultar bandejas** del panel de desarrollo obtuvo cero notificaciones pendientes y cero comunicados sin leer en una sesión autorizada. El resultado coincidió con la consulta directa. Durante ese ensayo se rechazó guardar la lectura. El [registro del piloto](buzon-checklist.md) distingue las observaciones en Chrome de las pruebas con páginas simuladas.
 
-Con un contribuyente autorizado, observar solo los listados visibles tras el inicio de sesión y completar la ficha del checklist. Distinguir totales históricos, no leídos y pendientes. Verificar qué ve una cuenta sin mensajes y cómo se presenta la paginación. Si el RFC, los dos valores o la naturaleza de los contadores son ambiguos, mantener el modo manual. No asumir que las rutas de acceso de Constancia o 32-D funcionan para el Buzón.
+Antes de ampliar el uso, falta comprobar el recorrido completo desde la aplicación instalada, guardar con confirmación y verificar el historial al reiniciar. También falta contrastar una cuenta autorizada con mensajes pendientes y comprobar cómo distingue el portal el total de la página visible.
 
-### 2. Consulta asistida
-
-Construir un adaptador independiente para el navegador de ConXml. Validar origen HTTPS, ruta, sesión y RFC antes de leer. Limitarlo a las vistas de listado verificadas. Un resultado completo contendrá cliente, RFC, fecha, origen y ambos conteos. Antes de persistirlo, validar otra vez el RFC del catálogo. Separar los estados de sesión vencida, intervención requerida, portal desconocido y error temporal. Ningún error equivale a cero. Ante CAPTCHA, cambio de sitio o petición de firma, detener la operación y devolver el control al usuario.
-
-Probar el lector con páginas sintéticas que reproduzcan únicamente las estructuras necesarias. Prohibir acciones sobre filas, enlaces a documentos, acuses, firmas y respuestas. Si hay folios estables visibles sin abrir, evaluar una tabla de comunicaciones con clave única por cliente, RFC, tipo y folio. Hasta entonces solo se pueden anunciar cambios de conteo.
-
-### 3. Cola y programación
-
-Reutilizar la cola de trámites únicamente después de comprobar aislamiento de sesiones. Procesar un RFC a la vez, bloquear ejecuciones simultáneas por cliente, permitir cancelar y destruir el contexto del navegador al finalizar. Limitar los reintentos a errores transitorios. Ante fallos de identidad o autenticación, detener ese cliente. Habilitar horarios solo por autorización explícita, con detalle de última ejecución, próxima revisión y estado de cada RFC. Si se necesita interacción en cada acceso, ofrecer recordatorios locales.
-
-### 4. Gestión y correo opcional
-
-Evaluar lectura de avisos mediante OAuth con permisos mínimos y consentimiento por cuenta. No seguir enlaces de correos. Si no se identifica un único contribuyente, enviar a revisión manual. Evitar duplicados por identificador de mensaje. Asignar responsables, evidencias y fechas confirmadas por el contador. Separar el estado interno de atención del estado oficial del SAT. Definir retención, permisos y exportación antes de almacenar asuntos o documentos.
+La consulta se inicia por cliente. Si la sesión cambia de titular, una bandeja no carga o el contador es ambiguo, vuelve a la revisión manual. La [programación de descargas de XML](configuraciones/descarga-sat-periodica.md) no consulta el Buzón.
 
 ## Fuentes y alcance
 
 - [Buzón Tributario del SAT](https://www.sat.gob.mx/minisitio/BuzonTributario/index.html) y [preguntas sobre notificaciones](https://www.sat.gob.mx/minisitio/BuzonTributario/quienes_deben_habilitarlo.html).
 - [Mensajes de interés](https://wwwmat.sat.gob.mx/consulta/63850/conoce-que-son-los-mensajes-de-interes-que-te-llegan-a-tu-buzon-tributario) y [artículo 17-K del CFF](https://wwwmat.sat.gob.mx/articulo/20961/articulo-17-k).
 
-La verificación pública solo comprueba el acceso al sitio y el enlace a inicio de sesión. No se ha validado una API de lectura ni la interfaz autenticada.
+La verificación del enlace público solo comprueba el acceso al sitio y al inicio de sesión. La consulta asistida depende de las etiquetas visibles en el portal autenticado. No se ha validado una API de lectura.

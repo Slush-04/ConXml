@@ -83,7 +83,6 @@ class PantallaClientes(ctk.CTkFrame):
         for clave, titulo in (("clave", "Clave"), ("nombre", "Nombre"), ("rfc", "RFC")):
             self._tabla.heading(clave, text=titulo)
         self._tabla.sheet.set_options(
-            default_row_height=32, default_header_height=34,
             empty_horizontal=0, empty_vertical=0,
         )
         self._tabla.sheet.disable_bindings("column_width_resize")
@@ -180,7 +179,7 @@ class PantallaClientes(ctk.CTkFrame):
         # Una lista corta conserva una altura compacta; una larga utiliza el
         # espacio disponible sin obligar a llenar la ventana con filas vacías.
         paginacion = 40 if self._cantidad_visible > self._tabla.TAM_PAGINA else 0
-        objetivo = 34 + min(12, max(4, self._cantidad_visible)) * 32 + paginacion
+        objetivo = TablaVisor.ALTO_CABECERA + min(12, max(4, self._cantidad_visible)) * TablaVisor.ALTO_FILA + paginacion
         disponible = max(162, int(self.winfo_height() / escala) - 246)
         alto = min(objetivo, disponible)
         if self._marco_tabla.cget("height") != alto:

@@ -1,25 +1,61 @@
-# Revisión local para Codex: Conciliación SAT vs ConXml
+# Conciliación SAT y catálogo de ConXml
 
-**Estado: implementado localmente por Slush, pendiente de revisión por Codex.** Rama `antigravity/installer-fix`, HEAD base `99a1470`; los cambios siguen sin commit. No publicar ni hacer push. Esta nota es para revisión local.
+Abre **Comprobantes → Conciliación SAT** para comparar un mes de emisión por cliente, RFC y dirección. La [guía de uso](docs/uso.md#conciliación-sat) explica los botones. Esta referencia ayuda a interpretar los resultados y a decidir cuándo conviene actualizar los datos.
 
-**Objetivo:** terminar [el trabajo de conciliación del chat compartido](https://chatgpt.com/s/cx_6b23510166308191b5d0328ab603b155): comparar por cliente, RFC, mes y dirección el inventario del SAT y el catálogo de ConXml; detectar faltantes, cancelaciones y diferencias; incorporar archivos ya descargados, guardar historial y exportar a Excel.
+## Qué se compara
 
-## Qué revisar
+Cada dirección se revisa por separado. ConXml cruza los UUID de los metadatos con todos los registros del catálogo de ese cliente y periodo, independientemente de la selección visible en Bóveda. Comprueba que exista el XML y que coincida con el catálogo. También contrasta los RFC, tipo, fecha, total, moneda cuando se informa y estatus disponible.
 
-| Archivo | Aportación de esta sesión |
+**Más opciones → Importar metadatos** acepta TXT del SAT delimitado por `~` o sus ZIP. **Incorporar XML** permite usar archivos XML o ZIP ya descargados. En ambos casos elige una dirección. Si el conteo informado por el SAT difiere de los UUID leídos, se conserva el corte anterior.
+
+## Cómo interpretar los indicadores
+
+| Indicador | Qué incluye | Qué puede quedar pendiente |
+| --- | --- | --- |
+| UUID comunes | UUID presentes en ambos inventarios | Un XML puede faltar en disco, estar dañado o tener datos distintos. |
+| Cobertura XML vigentes | Proporción de UUID vigentes del SAT con archivo disponible y coherente con el catálogo | Puede haber discrepancias de estatus o registros solo locales. |
+| Conciliación | Proporción de registros sin acción pendiente en la unión de los dos inventarios por dirección | Incluye cancelados del SAT. Un porcentaje alto no acredita por sí solo un mes cerrado. |
+
+Por ejemplo, si el SAT tiene diez vigentes y los diez XML están disponibles y son coherentes, la cobertura es 100 %. Si hay además un UUID local ausente de ese corte, queda una revisión y la conciliación es de diez sobre once. Un guion indica que falta una fuente seleccionada o que el porcentaje carece de denominador.
+
+**Recuperar** reúne vigentes sin archivo utilizable. **Revisar** incluye diferencias que requieren contraste. **Sin validar** indica que falta la fuente para decidir. Cuando el SAT marca un comprobante como cancelado, la fila se consulta en **Cancelaciones** y se conserva el detalle sobre su archivo.
+
+## Cierre de cada dirección
+
+| Estado | Siguiente paso |
 | --- | --- |
-| `src/conxml/conciliacion.py` | Lectura acotada de TXT/ZIP locales (`leer_archivos`) y moneda esperada del SAT en el resultado de `comparar`. |
-| `src/conxml/sat/conciliar.py` | `recuperar_local` incorpora solo XML vigentes faltantes o dañados del cliente y periodo activos. `_recuperar` valida UUID, RFC/dirección, fecha, importe, tipo y moneda cuando aplica. Prueba que un mismo UUID con contenidos distintos se rechace y no se sobrescriban originales ni se asocien XML a otro cliente. |
-| `src/conxml/ui/pantalla_conciliacion.py` | `revisar` y `PantallaConciliacion` usan archivos locales y revalidan el cliente al mostrar resultados. Verifica historial, Excel y que **Ir a Descargas SAT** solo navegue. |
-| `tests/test_conciliacion_sat.py`, `tests/test_ui_design.py`, `docs/uso.md` | Agregué el flujo sintético y los rechazos; corregí el fixture de tamaños para ignorar pantallas aún no creadas; documenté solo **Conciliación SAT con archivos locales**. |
+| Pendiente SAT | Revisa el folio o la reserva antes de solicitar otro. |
+| Sin conciliar | Solicita metadatos o importa los que ya tienes. |
+| Pendientes | Recupera o revisa los UUID señalados. |
+| Cobertura sin confirmar | Obtén un corte del SAT con conteo comprobado después del final del mes. Una importación manual sirve para comparar y queda como fuente parcial. |
+| En curso | Vuelve a consultar una vez cerrado el periodo. |
+| Conciliado | El periodo pasado tiene un corte completo, sin diferencias ni solicitudes pendientes. Consulta el historial si necesitas comparar revisiones. |
 
-**Ya existía antes de esta sesión:** Codex había dejado la pantalla, el comparador, el historial, Excel y sus enlaces parciales en menú y otras vistas, más cambios en catálogo, servicios y otras pruebas. Los cuatro archivos de conciliación ya aparecían como `??`; no son enteramente nuevos de Slush. No reviertas ni edites cambios ajenos a esta revisión.
+**Resumen → Estado actual** calcula la situación con el catálogo disponible. **Historial** conserva los resultados registrados anteriormente. Para registrar otra revisión sin contactar al SAT, usa **Más opciones → Actualizar comparación local**.
 
-**Límite:** la descarga sigue manual, fuera de esta pantalla. Usa **Comprobantes → Conciliación SAT → Importar metadatos** (TXT/ZIP), **Comparar local** y **Incorporar XML** (XML/ZIP ya descargados). Una fuente manual no confirma cobertura completa. No se probó conexión real, no se añadieron solicitudes desde esta pantalla y no se usaron e.firma, credenciales, expedientes ni documentos reales.
+## Cómo continuar un folio
 
-## Repetir las pruebas en la Mac
+1. En **Descargas SAT**, filtra por **Conciliación** y comprueba periodo, dirección y folio. Si sigue en proceso, usa **Consultar avance**. Si hay un ZIP local con incorporación pendiente, esta opción permite reintentar sin pedir otro paquete.
+2. Ante **Envío por confirmar**, comprueba si se recibió la solicitud antes de liberar la reserva. Liberar permite volver a solicitar y no cancela un trámite remoto. Un rechazo de metadatos requiere revisión. La [división de periodos](docs/descarga_xml.md#si-el-sat-rechaza-el-periodo-con-5002) corresponde a descargas de XML.
+3. Con **SAT 5008** se agotaron las descargas del folio. Revisa los XML que ya tengas o incorpóralos desde otra descarga. Al registrar una comparación con corte SAT completo, sin diferencias y con todos los objetivos verificados, ConXml archiva el error de ese folio.
+4. Para un lote de XML recuperado del SAT, el programa comprueba que los objetivos sigan siendo recuperables. Puede conservar los válidos y señalar versiones contradictorias del mismo UUID. Revisa el detalle antes de reintentar.
 
-Resultados locales: **23 pruebas funcionales y 5 de interfaz** (incluidas 880×600, 900×650 y 1280×800). Datos ficticios, sin red; la interfaz requiere una sesión gráfica activa. Ejecuta desde la raíz del checkout con el entorno existente `.venv-mac`, sin instalar nada. El bloque usa archivos temporales, no permite leer datos privados del directorio del usuario ni escribir en el checkout, y comprueba el bloqueo IPv4/IPv6.
+## Revisión anual y reportes
+
+El [Visor fiscal SAT](docs/uso.md#visor-fiscal-sat) utiliza XML y estatus locales para explicar las cantidades en MXN. Un REP emitido en enero puede aportar a diciembre del año anterior por su fecha de pago. Para localizarlo, revisa también el mes de emisión.
+
+El Excel de conciliación separa dirección, importes, faltantes, dañados, diferencias, recuperaciones, cancelados e historial. La exportación desde **Pendientes** puede limitarse a los filtros activos. El [Excel de Pagos-PPD](docs/configuraciones/vistas-conciliacion-de-pagos.md) sirve para revisar aplicaciones y saldos de facturas.
+
+## Referencias de desarrollo
+
+- `src/conxml/conciliacion.py` compara fuentes, calcula cierres, registra historial y exporta.
+- `src/conxml/sat/conciliar.py` reserva solicitudes y valida XML. `sat/metadatos.py` planifica meses y reanuda folios.
+- `src/conxml/ui/seguimiento_metadatos.py` coordina el seguimiento. `src/conxml/visor_fiscal.py` calcula los importes y su desglose.
+- Los casos de `tests/test_conciliacion_sat.py`, `tests/test_visor_fiscal.py` y `tests/test_solicitudes_rep.py` cubren vías de recuperación, aislamiento, periodos y cálculos. Véase el [plan de distribución](Tasks/Pruebas-distribucion.md).
+
+## Antecedente de revisión local en macOS
+
+El siguiente procedimiento corresponde a la revisión inicial con archivos locales. El alcance y los nombres de pruebas han cambiado desde entonces. En aquella revisión se ejecutaron **23 pruebas funcionales y 5 de interfaz** con datos ficticios y sin conexión. La interfaz requiere una sesión gráfica activa. Se usaron resoluciones de 880×600, 900×650 y 1280×800. Ejecuta desde la raíz del checkout con el entorno existente `.venv-mac`, sin instalar nada. El bloque usa archivos temporales, no permite leer datos privados del directorio del usuario ni escribir en el checkout, y comprueba el bloqueo IPv4/IPv6.
 
 ```bash
 python3 -I -B - <<'PY'

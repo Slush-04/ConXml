@@ -33,6 +33,12 @@
 
 ## DESCRIPCIÓN DEL SERVICIO
 
+Si el servicio incluye la instalación o actualización de ConXml, registra los datos de la entrega.
+
+| Aplicación | Versión instalada | Edición | Sistema operativo |
+|---|---|---|---|
+| ConXml | [VERSIÓN] | [EDICIÓN] | [SISTEMA Y VERSIÓN] |
+
 | Ítem | Descripción | Cantidad | Precio Unitario | Subtotal |
 |------|-------------|----------|-----------------|----------|
 | 1 | [DESCRIPCIÓN DETALLADA DEL SERVICIO 1] | [CANT] | $[PRECIO] | $[SUBTOTAL] |

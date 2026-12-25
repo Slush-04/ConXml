@@ -120,3 +120,27 @@ def test_paginacion_sat_repite_identidad_y_numera_total(tmp_path):
         assert 'RFC emisor:' in texto
         assert 'Folio fiscal:' in texto
     assert 'Último concepto 29' in '\n'.join(p.extract_text() for p in pdf.pages)
+
+
+def test_pdf_impuestos_locales_desglosados(tmp_path):
+    tree = etree.parse(str(FIXTURES / 'ingreso_iva.xml'))
+    root = tree.getroot()
+    root.set('Total', '1190.00')
+    ns = '{http://www.sat.gob.mx/implocal}'
+    complemento = root.find('{http://www.sat.gob.mx/cfd/4}Complemento')
+    local = etree.SubElement(complemento, ns + 'ImpuestosLocales', version='1.0',
+                             TotaldeTraslados='35.00', TotaldeRetenciones='5.00')
+    etree.SubElement(local, ns + 'TrasladosLocales', ImpLocTrasladado='ISH',
+                     TasadeTraslado='3.50', Importe='35.00')
+    etree.SubElement(local, ns + 'RetencionesLocales', ImpLocRetenido='Retención municipal',
+                     TasadeRetencion='0.50', Importe='5.00')
+    xml = tmp_path / 'local.xml'
+    tree.write(str(xml), encoding='UTF-8')
+    pdf = PdfReader(generar_pdf(xml, tmp_path / 'local.pdf'))
+    assert len(pdf.pages) == 1
+    texto = pdf.pages[0].extract_text()
+    for valor in ('Impuestos locales', 'Traslado local', 'Retención local', 'ISH', '3.50%',
+                  '0.50%', '$ 35.00', '$ 5.00', '$ 1,190.00'):
+        assert valor in texto
+    assert 'TotaldeTraslados' not in texto
+    assert 'Número de pedimento' not in texto

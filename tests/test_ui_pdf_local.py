@@ -79,7 +79,14 @@ def test_sesion_recupera_cliente_pantalla_filtros_y_opciones(app, tmp_path):
 
 
 def test_vista_previa_local_pagina_y_guarda(app, tmp_path, monkeypatch):
-    ruta = generar_pdf(FIXTURES / 'pago_rep_multiple.xml', tmp_path / 'vista.pdf')
+    from pypdf import PdfWriter
+
+    # La paginación de la prueba no debe depender del espacio que ocupe un CFDI.
+    ruta = tmp_path / 'vista.pdf'
+    with PdfWriter() as lote:
+        for nombre in ('pago_rep_multiple', 'ingreso_iva'):
+            lote.append(generar_pdf(FIXTURES / f'{nombre}.xml', tmp_path / f'{nombre}.pdf'))
+        lote.write(ruta)
     visor = VisorPDF(app, ruta)
     app.master.update_idletasks()
     assert len(visor.doc) > 1

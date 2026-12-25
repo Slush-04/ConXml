@@ -1,16 +1,15 @@
 # Introducción de primera apertura
 
-ConXml incluye un video local de 18 segundos con música instrumental suave,
-sin voz. Se muestra una vez por perfil antes de recuperar el cliente de la sesión
-o abrir el selector de clientes. El único control es **Saltar**, superpuesto en
-la esquina inferior derecha. Al terminar, saltar o cerrar, el inicio continúa.
+Al estrenar un perfil, ConXml reproduce un video local antes de recuperar el último cliente o abrir el selector. Pulsa **Saltar** en la esquina inferior derecha para continuar de inmediato. Si dejas que termine o cierras el reproductor, el inicio también continúa.
 
 La preferencia `introduccion_vista` se guarda en `preferencias.json` al salir
 correctamente del reproductor, preservando las demás preferencias. Si falla
 la reproducción, el inicio continúa y se vuelve a intentar en la siguiente apertura.
-**Ayuda → Ver introducción** permite repetirla sin cambiar esa preferencia.
+Puedes repetirla desde **Sistema → Ayuda → Ver introducción** sin cambiar esa preferencia.
 
-El video y los reproductores están incluidos en la distribución; no requieren
+La aplicación utiliza un MP4 propio. Los dos [videos del sitio web](../web/README.md#videos-del-proyecto) tienen sus propios archivos y portadas. Para actualizar la introducción de escritorio hay que incluir el nuevo MP4 en la compilación.
+
+El video y los reproductores están incluidos en la distribución y no requieren
 conexión. macOS utiliza AVKit y Windows utiliza WPF mediante PowerShell del sistema.
 El reproductor se supervisa sin bloquear Tk y se cierra si se destruye la aplicación.
 
@@ -19,13 +18,13 @@ El reproductor se supervisa sin bloquear Tk y se cierra si se destruye la aplica
 El proyecto editable `videos/conxml-introduccion` se conserva en el archivo externo
 de desarrollo indicado en [Organización](orden-carpetas.md). El MP4 final pertenece
 a `src/conxml/ui/assets/introduccion.mp4`. `conxml.spec` incluye ese archivo
-y el script de Windows; en macOS compila el reproductor Swift con `swiftc`.
+y el script de Windows. En macOS compila el reproductor Swift con `swiftc`.
 `./scripts/build_mac.sh` genera `dist/ConXml.app` con todos los recursos.
 
 En desarrollo en macOS, el reproductor debe estar compilado en
 `build/native/conxml-intro-player`. Si falta, el programa inicia normalmente.
 
-## Verificación
+## Verificación de la compilación anterior
 
 Se verificaron en macOS el botón Saltar visible sobre el video, la salida del
 reproductor, la continuación automática al finalizar en la aplicación compilada,

@@ -19,9 +19,9 @@ from conxml.ui.widgets import (
 ACCIONES = [
     ("boveda", "Organizar XML", "Elige una carpeta o un periodo y carga los XML del cliente al catálogo."),
     ("descargas", "Descargar del SAT", "Solicita XML con la e.firma del cliente y recupera los paquetes disponibles."),
-    ("admin40", "Revisar comprobantes", "Busca por UUID, RFC, serie o folio; abre PDF, consulta SAT y exporta Excel."),
-    ("pagos", "Conciliar pagos", "Revisa complementos REP y exporta el detalle de pagos y documentos relacionados."),
-    ("nomina", "Consultar nómina", "Consulta los recibos de nómina cargados y prepara su reporte en Excel."),
+    ("admin40", "Facturas XML 4.0", "Busca por UUID, RFC, serie o folio; abre PDF, consulta SAT y exporta Excel."),
+    ("pagos", "Pagos-PPD", "Revisa complementos REP y exporta el detalle de pagos y documentos relacionados."),
+    ("nomina", "Nóminas", "Consulta los recibos de nómina cargados y prepara su reporte en Excel."),
     ("ajustes", "Respaldos y ajustes", "Crea o restaura un respaldo local y configura tu espacio de trabajo."),
 ]
 
@@ -38,8 +38,8 @@ AYUDAS = [
      "Sin validar indica que no hay un estatus guardado. Actualizar resumen vuelve a leer el catálogo; "
      "para consultar al SAT abre el módulo correspondiente y usa su acción de validación.", "admin40", "Ir a comprobantes"),
     ("¿Dónde obtengo Excel o PDF?",
-     "En Comprobantes puedes exportar el listado a Excel y abrir el PDF con doble clic en una fila. "
-     "Pagos y Nómina tienen sus propios reportes. Revisa los filtros de cada módulo antes de exportar.", "admin40", "Ver comprobantes"),
+     "En Facturas XML 4.0 puedes exportar el listado a Excel y abrir el PDF con doble clic en una fila. "
+     "Pagos-PPD y Nóminas tienen sus propios reportes. Revisa los filtros de cada módulo antes de exportar.", "admin40", "Ver comprobantes"),
     ("¿Cómo protejo mi trabajo?",
      "En Ajustes puedes crear un respaldo local con clientes, catálogo, XML y preferencias. "
      "Guarda una copia en otra ubicación para poder recuperarlo si cambia o falla el equipo.", "ajustes", "Ir a respaldos"),
@@ -283,7 +283,7 @@ class PantallaResumen(ctk.CTkFrame):
                 self._fila_accion(f"{datos[campo]:,} {titulo}", descripcion, "Abrir Descargas SAT", "descargas", tono="azul")
                 hay_pendientes = True
         for estado, titulo, descripcion, tono in (
-            ("Sin validar", "XML sin validar", "Abre el módulo correspondiente: Comprobantes, Pagos o Nómina, y consulta su estatus SAT.", "ambar"),
+            ("Sin validar", "XML sin validar", "Abre el módulo correspondiente: Facturas XML 4.0, Pagos-PPD o Nóminas, y consulta su estatus SAT.", "ambar"),
             ("Cancelado", "XML con estatus Cancelado", "Revisa estos comprobantes y su última consulta antes de preparar tus reportes.", "rojo"),
             ("No Encontrado", "XML no encontrados en la última consulta", "Revisa los datos del comprobante y vuelve a consultar su estatus desde el módulo correspondiente.", "ambar"),
         ):

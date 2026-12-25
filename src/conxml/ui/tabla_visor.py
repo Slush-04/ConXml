@@ -4,23 +4,48 @@ Admite datos locales o páginas obtenidas de SQLite. En modo remoto solo conserv
 las filas de la página actual; las operaciones sobre toda la vista pertenecen al lector.
 """
 import tkinter as tk
+from functools import lru_cache
+from time import monotonic
 from types import SimpleNamespace
 
 import customtkinter as ctk
-from tksheet import Sheet
+from tksheet import Sheet, formatter
 
 from conxml.ui import theme as th
+from conxml.ui.render_tabla import RenderTabla
+from conxml.ui.tablas import COLUMNAS_MONETARIAS, formato_monto
+
+
+def _formato_moneda():
+    # Caché acotada y exclusiva de la página actual. La copia conserva el original.
+    mostrar = lru_cache(maxsize=2048, typed=True)(formato_monto)
+    return formatter(
+        datatypes=object,
+        format_function=lambda valor, **kw: valor,
+        to_str_function=lambda valor, **kw: mostrar(valor),
+        clipboard_function=lambda valor, **kw: "" if valor is None else str(valor),
+    )
 
 
 class TablaVisor(tk.Frame):
     TAM_PAGINA = 150
+    ALTO_FILA = 27
+    ALTO_CABECERA = 30
+    DURACION_RUEDA = 0.095
+    INTERVALO_MS = 8
 
-    def __init__(self, master, columns, *, paginacion_automatica=False, seleccion_por_filas=False):
-        super().__init__(master, bg=th.FONDO_TABLA)
+    def __init__(self, master, columns, *, paginacion_automatica=True, seleccion_por_filas=False):
+        super().__init__(master, bg=th.FONDO, width=380, height=160)
+        # La hoja puede encogerse sin cambiar el espacio asignado por la pantalla.
+        self.grid_propagate(False)
         self._columnas = list(columns)
         self._visibles = list(columns)
         self._cabeceras = {c: {'text': c, 'command': None} for c in columns}
         self._anchos = {c: 120 for c in columns}
+        self._anchos_manuales = set()
+        self._monetarias = {}
+        self._estilos = {}
+        self._colores = {}
         self._filas = {}
         self._orden = []
         self._pagina = 0
@@ -32,18 +57,19 @@ class TablaVisor(tk.Frame):
         self._orden_columna = None
         self._orden_desc = False
         self._pendiente = None
-        self._delta_touchpad_x_pendiente = 0.0
-        self._delta_touchpad_y_pendiente = 0.0
-        self._unidades_x_pendientes = 0
-        self._unidades_y_pendientes = 0
+        self._movimiento = [0, 0]
+        self._fin_rueda = None
+        self._ultimo_paso = 0.0
+        self._aqua = self.tk.call('tk', 'windowingsystem') == 'aqua'
         self._desplazamiento_pendiente = None
         self.rowconfigure(0, weight=1)
         self.columnconfigure(0, weight=1)
         self.sheet = Sheet(
             self, data=[], headers=list(columns),
+            empty_horizontal=0, empty_vertical=0,
             show_row_index=False, show_top_left=False,
             show_default_header_for_empty=False,
-            default_row_height=27, default_header_height=30,
+            default_row_height=self.ALTO_FILA, default_header_height=self.ALTO_CABECERA,
             header_align='center', align='center', table_wrap='', header_wrap='', allow_cell_overflow=False,
             show_vertical_grid=True, table_grid_fg=th.BORDE_SUAVE,
             header_grid_fg=th.BORDE, header_border_fg=th.BORDE,
@@ -83,6 +109,18 @@ class TablaVisor(tk.Frame):
             return cache[caracter]
 
         tabla.char_width_fn = ancho_caracter
+
+        # tksheet 7.6 dibuja también fondos sin relleno ni contorno. Evitar
+        # esos objetos de Canvas durante el repintado de la tabla de lectura.
+        pintar_fondo = getattr(tabla, 'redraw_highlight', None)
+        if pintar_fondo is not None:
+            def fondo_visible(*args, **kwargs):
+                if kwargs.get('fill') == '' and kwargs.get('outline') == '':
+                    return False
+                return pintar_fondo(*args, **kwargs)
+
+            tabla.redraw_highlight = fondo_visible
+
         self.sheet.enable_bindings('single_select', 'drag_select', 'row_select',
                                    'column_select', 'select_all', 'arrowkeys',
                                    'shift_select', 'ctrl_select', 'copy',
@@ -95,6 +133,7 @@ class TablaVisor(tk.Frame):
             self.sheet.MT.bind('<Button-1>', self._seleccionar_fila)
             self.sheet.MT.bind('<Up>', lambda e: self._mover_fila(-1))
             self.sheet.MT.bind('<Down>', lambda e: self._mover_fila(1))
+        self._render = RenderTabla(self.sheet)
         self._activar_desplazamiento()
         self.sheet.CH.bind('<Double-1>', self.ordenar_cabecera, add='+')
         self.sheet.MT.bind('<Command-c>', lambda e: self.sheet.copy(e), add='+')
@@ -115,9 +154,54 @@ class TablaVisor(tk.Frame):
         self._siguiente = ctk.CTkButton(barra, text='Siguiente ›',
                                       command=lambda: self.cambiar_pagina(1), **estilo_boton)
         self._siguiente.pack(side='right', padx=8, pady=6)
+        self.sheet.extra_bindings('column_width_resize', self._ancho_manual)
+        self.bind('<Configure>', self._adaptar_espacio, add='+')
+        tk.Misc.bind(tabla, '<Configure>', self._adaptar_espacio, add='+')
         self._programar()
 
+    def _ancho_manual(self, evento):
+        for indice, cambio in evento.resized.columns.items():
+            clave = self._visibles[indice]
+            self._anchos[clave] = cambio["new_size"]
+            self._anchos_manuales.add(clave)
+        self._adaptar_espacio()
+
+    def _adaptar_espacio(self, evento=None):
+        """Reparte solo el ancho sobrante y limita la hoja a las filas de esta página."""
+        if self._pendiente is not None:
+            return
+        hoja = self.sheet
+        ancho = hoja.MT.winfo_width()
+        anchos = [self._anchos[c] for c in self._visibles]
+        necesario = sum(anchos)
+        if anchos and ancho > 1:
+            flexibles = [i for i, c in enumerate(self._visibles) if c not in self._anchos_manuales]
+            # tksheet suma 3 px al ancho de la cuadrícula en su scrollregion.
+            sobrante = ancho - necesario - 3
+            if flexibles and sobrante > 0:
+                extra, resto = divmod(sobrante, len(flexibles))
+                for orden, indice in enumerate(flexibles):
+                    anchos[indice] += extra + (orden < resto)
+            if hoja.get_column_widths() != anchos:
+                hoja.set_column_widths(anchos)
+                hoja.recreate_all_selection_boxes()
+                hoja.refresh()
+
+        alto_filas = hoja.MT.row_positions[-1]
+        if necesario > ancho:
+            # tksheet solo muestra el desplazamiento horizontal con más de 40 px.
+            alto_filas = max(41, alto_filas) + hoja.xscroll.winfo_reqheight()
+        alto = hoja.CH.current_height + alto_filas + 2
+        pie = self._barra_paginacion
+        disponible = self.winfo_height() - (pie.winfo_reqheight() if pie.winfo_manager() else 0)
+        compacto = alto < disponible
+        objetivo = alto if compacto else max(1, disponible)
+        if hoja.winfo_reqheight() != objetivo:
+            hoja.height_and_width(height=objetivo)
+        self.rowconfigure(0, weight=0 if compacto else 1)
+
     def _seleccionar_fila(self, event):
+        self._detener_desplazamiento()
         fila = self.sheet.identify_row(event, allow_end=False)
         if fila is not None and fila < len(self.items_pagina()):
             self.sheet.select_row(fila)
@@ -142,151 +226,125 @@ class TablaVisor(tk.Frame):
         Shift + rueda permite mover columnas con trackpad o rueda convencional.
         Se devuelve ``break`` para que el contenedor exterior no consuma el gesto.
         """
+        self.bind('<Unmap>', self._detener_desplazamiento, add='+')
+        for barra in (self.sheet.xscroll, self.sheet.yscroll):
+            barra.bind('<ButtonPress-1>', self._detener_desplazamiento, add='+')
         lienzos = (self.sheet.MT, self.sheet.CH, self.sheet.RI)
         for lienzo in lienzos:
-            lienzo.bind('<MouseWheel>', self._desplazar_vertical)
-            lienzo.bind('<Shift-MouseWheel>', self._desplazar_horizontal)
-            # Rueda de Linux/X11. Los eventos Shift cubren el eje horizontal.
-            lienzo.bind('<Button-4>', self._desplazar_vertical)
-            lienzo.bind('<Button-5>', self._desplazar_vertical)
-            lienzo.bind('<Shift-Button-4>', self._desplazar_horizontal)
-            lienzo.bind('<Shift-Button-5>', self._desplazar_horizontal)
-            # Tk 9 dejó de emitir MouseWheel para el gesto de dos dedos; el
-            # evento nuevo conserva por separado el movimiento X e Y.
-            if self.sheet.tk.call('info', 'commands', 'tk::PreciseScrollDeltas'):
+            lienzo.bind('<ButtonPress-1>', self._detener_desplazamiento, add='+')
+            for evento in ('MouseWheel', 'Button-4', 'Button-5'):
+                lienzo.bind(f'<{evento}>', self._desplazar_rueda)
+                lienzo.bind(f'<Shift-{evento}>', lambda e: self._desplazar_rueda(e, eje=0))
+            if self.tk.call('info', 'commands', 'tk::PreciseScrollDeltas'):
                 lienzo.bind('<TouchpadScroll>', self._desplazar_touchpad)
 
-    @staticmethod
-    def _unidades_rueda(event):
+    def _desplazar_rueda(self, event, eje=1):
         numero = getattr(event, 'num', None)
         if numero in (4, 5):
-            return -1 if numero == 4 else 1
-        delta = getattr(event, 'delta', 0)
-        if not delta:
-            return 0
-        # Windows suele enviar múltiplos de 120; macOS envía deltas pequeños.
-        return -max(1, round(abs(delta) / 120)) if delta > 0 else max(1, round(abs(delta) / 120))
-
-    def _desplazar_vertical(self, event):
-        unidades = self._unidades_rueda(event)
-        if unidades:
-            self._unidades_y_pendientes += unidades
-            self._programar_desplazamiento()
-        return 'break'
-
-    def _desplazar_horizontal(self, event):
-        unidades = self._unidades_rueda(event)
-        if unidades:
-            self._unidades_x_pendientes += unidades
-            self._programar_desplazamiento()
+            pasos = -1 if numero == 4 else 1
+        else:
+            delta = event.delta
+            # Tk 8 en macOS también entrega el trackpad mediante MouseWheel.
+            if self._aqua and abs(delta) < 120:
+                return self._desplazar_preciso(0, -delta * 3) if eje else self._desplazar_preciso(-delta * 3, 0)
+            pasos = -delta / 120
+        if not pasos:
+            return 'break'
+        distancia = round(pasos * self.ALTO_FILA * (2 if eje else 3))
+        if self._movimiento[eje] * distancia < 0:
+            self._movimiento[eje] = 0
+        self._movimiento[eje] += distancia
+        ahora = monotonic()
+        self._ultimo_paso = ahora - self.INTERVALO_MS / 1000
+        self._fin_rueda = ahora + self.DURACION_RUEDA
+        self._programar_desplazamiento()
         return 'break'
 
     def _desplazar_touchpad(self, event):
         try:
-            delta_x, delta_y = self.sheet.tk.call(
-                'tk::PreciseScrollDeltas', int(event.delta)
-            )
-            delta_x, delta_y = float(delta_x), float(delta_y)
+            dx, dy = self.tk.call('tk::PreciseScrollDeltas', int(event.delta))
+            dx, dy = -int(dx), -int(dy)
         except (TypeError, ValueError, tk.TclError):
             return 'break'
+        if getattr(event, 'state', 0) & 1 and not dx:
+            dx, dy = dy, 0
+        return self._desplazar_preciso(dx, dy)
 
-        # Tk entrega deltas en píxeles; se conservan hasta completar una celda.
-        self._delta_touchpad_x_pendiente -= delta_x
-        self._delta_touchpad_y_pendiente -= delta_y
+    def _desplazar_preciso(self, dx, dy):
+        # El sistema ya proporciona la inercia. Conservar los dos ejes sin
+        # añadir una segunda animación ni esperar a completar una celda.
+        if self._fin_rueda is not None:
+            self._detener_desplazamiento()
+        self._movimiento[0] += dx
+        self._movimiento[1] += dy
         self._programar_desplazamiento()
         return 'break'
 
-    def _programar_desplazamiento(self):
+    def _detener_desplazamiento(self, evento=None):
+        if self._desplazamiento_pendiente is not None:
+            self.after_cancel(self._desplazamiento_pendiente)
+            self._desplazamiento_pendiente = None
+        self._movimiento[:] = (0, 0)
+        self._fin_rueda = None
+
+    def _programar_desplazamiento(self, espera=0):
         if self._desplazamiento_pendiente is None:
-            # Ejecutar en el siguiente ciclo de eventos evita la espera mínima
-            # del timer y el retraso de presentación que observamos con after_idle.
-            self._desplazamiento_pendiente = self.after(0, self._aplicar_desplazamiento)
+            self._desplazamiento_pendiente = self.after(espera, self._aplicar_desplazamiento)
 
     def _aplicar_desplazamiento(self):
         self._desplazamiento_pendiente = None
-        delta_x = self._delta_touchpad_x_pendiente
-        delta_y = self._delta_touchpad_y_pendiente
-        self._delta_touchpad_x_pendiente = 0.0
-        self._delta_touchpad_y_pendiente = 0.0
-
-        unidades_x, unidades_y = self._unidades_x_pendientes, self._unidades_y_pendientes
-        self._unidades_x_pendientes = self._unidades_y_pendientes = 0
+        ahora = monotonic()
+        avance = 1.0
+        if self._fin_rueda is not None and ahora < self._fin_rueda:
+            # Desaceleración cuadrática en tiempo real, incluso con fotogramas lentos.
+            avance -= ((self._fin_rueda - ahora) / (self._fin_rueda - self._ultimo_paso)) ** 2
+            self._ultimo_paso = ahora
         mt = self.sheet.MT
-        delta_x, movio_x = self._mover_eje(mt, 0, delta_x, unidades_x)
-        delta_y, movio_y = self._mover_eje(mt, 1, delta_y, unidades_y)
-        self._delta_touchpad_x_pendiente = delta_x
-        self._delta_touchpad_y_pendiente = delta_y
-        if movio_x or movio_y:
-            mt.main_table_redraw_grid_and_text(
-                redraw_header=movio_x,
-                redraw_row_index=movio_y and mt.show_index,
-                set_scrollregion=False,
-            )
-            mt.fix_views()
+        movio = [False, False]
+        for eje, pendiente in enumerate(self._movimiento):
+            paso = round(pendiente * avance)
+            if paso:
+                movio[eje] = self._mover_eje(mt, eje, paso)
+                self._movimiento[eje] = pendiente - paso if movio[eje] else 0
+        if any(movio):
+            with self._render.desplazamiento():
+                mt.main_table_redraw_grid_and_text(
+                    redraw_header=movio[0], redraw_row_index=movio[1] and mt.show_index,
+                    set_scrollregion=False,
+                )
+        if any(self._movimiento):
+            transcurrido = round((monotonic() - ahora) * 1000)
+            self._programar_desplazamiento(max(1, self.INTERVALO_MS - transcurrido))
+        else:
+            self._fin_rueda = None
 
     @staticmethod
-    def _mover_eje(canvas, eje, delta_pixeles, pasos_rueda):
-        """Consume movimiento solo al completar una fila o columna."""
-        posiciones = getattr(canvas, 'col_positions' if eje == 0 else 'row_positions', ())
-        if len(posiciones) < 2:
-            return 0.0, False
-
-        try:
-            region = [float(v) for v in canvas.tk.splitlist(canvas.cget('scrollregion'))]
-            inicio, fin = (region[0], region[2]) if eje == 0 else (region[1], region[3])
-            viewport = float(canvas.winfo_width() if eje == 0 else canvas.winfo_height())
-            total = fin - inicio
-            if total <= 0:
-                return 0.0, False
-            actual = float(canvas.canvasx(0) if eje == 0 else canvas.canvasy(0))
-            celdas = [float(posicion) for posicion in posiciones]
-        except (IndexError, tk.TclError, TypeError, ValueError):
-            return 0.0, False
-
-        indice = min(range(len(celdas)), key=lambda i: abs(celdas[i] - actual))
-        maximo = max(inicio, fin - viewport)
-        indice_maximo = max((i for i, posicion in enumerate(celdas)
-                             if posicion <= maximo + 0.5), default=0)
-        indice = min(indice, indice_maximo)
-        inicial = celdas[indice]
-
-        indice_solicitado = indice + pasos_rueda
-        indice = max(0, min(indice_maximo, indice_solicitado))
-
-        pendiente = float(delta_pixeles)
-        while pendiente:
-            if pendiente > 0:
-                if indice >= indice_maximo:
-                    pendiente = 0.0
-                    break
-                distancia = celdas[indice + 1] - celdas[indice]
-                if pendiente < distancia:
-                    break
-                pendiente -= distancia
-                indice += 1
-            else:
-                if indice <= 0:
-                    pendiente = 0.0
-                    break
-                distancia = celdas[indice] - celdas[indice - 1]
-                if -pendiente < distancia:
-                    break
-                pendiente += distancia
-                indice -= 1
-
-        destino = celdas[indice]
-        movio = abs(destino - inicial) > 0.5
-        if movio:
-            fraccion = (destino - inicio) / total
-            if eje == 0:
-                canvas.xview('moveto', fraccion)
-            else:
-                canvas.yview('moveto', fraccion)
-            if eje == 0 and canvas.show_header:
-                canvas.CH.xview('moveto', fraccion)
-            elif eje == 1 and canvas.show_index:
-                canvas.RI.yview('moveto', fraccion)
-        return pendiente, movio
+    def _mover_eje(canvas, eje, pixeles):
+        """Desplaza el lienzo y su cabecera hasta el último píxel visible."""
+        posiciones = canvas.col_positions if eje == 0 else canvas.row_positions
+        visible = canvas.winfo_width() if eje == 0 else canvas.winfo_height()
+        if not posiciones or posiciones[-1] <= visible:
+            return False
+        region = getattr(canvas, 'scrollregion', None)
+        if not region:
+            region = tuple(map(float, canvas.tk.splitlist(canvas.cget('scrollregion'))))
+            if len(region) != 4:
+                return False
+        total = region[eje + 2] - region[eje]
+        actual = canvas.canvasx(0) if eje == 0 else canvas.canvasy(0)
+        destino = min(total - visible, max(0, actual + pixeles))
+        if destino == actual or total <= visible:
+            return False
+        fraccion = destino / total
+        if eje == 0:
+            canvas.xview_moveto(fraccion)
+            if canvas.show_header:
+                canvas.CH.xview_moveto(fraccion)
+        else:
+            canvas.yview_moveto(fraccion)
+            if canvas.show_index:
+                canvas.RI.yview_moveto(fraccion)
+        return True
 
     def destroy(self):
         for atributo in ("_pendiente", "_desplazamiento_pendiente"):
@@ -304,21 +362,23 @@ class TablaVisor(tk.Frame):
             self._pendiente = self.after_idle(self._renderizar)
 
     def _renderizar(self):
+        self._detener_desplazamiento()
         self._pendiente = None
         cajas = self.sheet.get_all_selection_boxes_with_types() if self._total_remoto is not None else ()
         total = len(self._orden) if self._total_remoto is None else self._total_remoto
         paginas = max(1, (total + self.TAM_PAGINA - 1) // self.TAM_PAGINA)
         self._pagina = min(self._pagina, paginas - 1)
         ids = self.items_pagina()
-        self.sheet.set_sheet_data([list(self._filas[i]['values']) for i in ids])
-        self.sheet.headers([self._cabeceras[c]['text'] for c in self._columnas])
+        self.sheet.set_sheet_data([list(self._filas[i]['values']) for i in ids],
+                                  keep_formatting=False, redraw=False)
+        self.sheet.headers([self._cabeceras[c]['text'] for c in self._columnas], redraw=False)
         self.sheet.display_columns([self._columnas.index(c) for c in self._visibles],
                                    all_columns_displayed=False, redraw=False)
         for i, c in enumerate(self._visibles):
             self.sheet.column_width(i, self._anchos[c], redraw=False)
         inicio = self._pagina * self.TAM_PAGINA + 1 if ids else 0
         self._aplicar_lectura(ids)
-        self.sheet.set_options(copy_label="Copiar", select_all_label="Seleccionar todo")
+        self.sheet.set_options(redraw=False, copy_label="Copiar", select_all_label="Seleccionar todo")
         if self._total_remoto is not None:
             self.sheet.boxes = [((r1, c1, min(r2, len(ids)), min(c2, len(self._visibles))), tipo)
                                 for (r1, c1, r2, c2), tipo in cajas
@@ -332,12 +392,31 @@ class TablaVisor(tk.Frame):
             self._barra_paginacion.grid_remove()
         else:
             self._barra_paginacion.grid()
+        self._adaptar_espacio()
+
+    def tag_configure(self, etiqueta, *, foreground=None, background=None):
+        self._estilos[etiqueta] = {k: v for k, v in (("fg", foreground), ("bg", background)) if v}
+        self._programar()
 
     def _aplicar_lectura(self, ids):
         """Formato visual sin modificar los valores copiados o exportados."""
         self.sheet.dehighlight_all(redraw=False)
+        for fila, iid in enumerate(ids):
+            estilo = {}
+            for etiqueta in self._filas[iid]['tags']:
+                estilo.update(self._estilos.get(etiqueta, {}))
+            if estilo:
+                self.sheet.highlight_rows(fila, **estilo, highlight_index=False, redraw=False)
+        moneda = _formato_moneda()
         for indice, clave in enumerate(self._columnas):
-            self.sheet.align_columns(indice, align='center', redraw=False)
+            if self.es_monetaria(clave):
+                self.sheet.format((None, indice, None, indice + 1), formatter_options=moneda,
+                                  set_data=False, redraw=False)
+            if self._colores.get(clave):
+                for fila, iid in enumerate(ids):
+                    color = self._colores[clave].get(self._filas[iid]["values"][indice])
+                    if color:
+                        self.sheet.highlight_cells(fila, indice, fg=color, redraw=False)
             if clave == 'estatus':
                 for fila, iid in enumerate(ids):
                     valor = str(self._filas[iid]['values'][indice]).strip().casefold()
@@ -374,6 +453,7 @@ class TablaVisor(tk.Frame):
                 self.sheet.add_row_selection(self._orden.index(iid))
 
     def cambiar_pagina(self, delta):
+        self._detener_desplazamiento()
         total = len(self._orden) if self._total_remoto is None else self._total_remoto
         limite = max(0, (total - 1) // self.TAM_PAGINA)
         origen = self._pagina if self._pagina_solicitada is None else self._pagina_solicitada
@@ -427,11 +507,21 @@ class TablaVisor(tk.Frame):
             self._programar()
         return self._cabeceras[column]
 
+    def es_monetaria(self, columna):
+        return self._monetarias.get(columna, columna.casefold() in COLUMNAS_MONETARIAS)
+
     def column(self, column, option=None, **kw):
+        if "colores" in kw and self._colores.get(column) != kw["colores"]:
+            self._colores[column] = kw["colores"]
+            self._programar()
+        if 'monetaria' in kw and self._monetarias.get(column) != kw['monetaria']:
+            self._monetarias[column] = kw['monetaria']
+            self._programar()
         if 'width' in kw and self._anchos[column] != kw['width']:
             self._anchos[column] = kw['width']
+            self._anchos_manuales.discard(column)
             self._programar()
-        opciones = {'width': self._anchos[column]}
+        opciones = {'width': self._anchos[column], 'anchor': 'center'}
         return opciones[option] if option else opciones
 
     def ajustar_anchos(self, anchos):
@@ -441,10 +531,10 @@ class TablaVisor(tk.Frame):
             if self._anchos[columna] == ancho:
                 continue
             self._anchos[columna] = ancho
-            if columna in self._visibles:
-                self.sheet.column_width(self._visibles.index(columna), ancho, redraw=False)
+            self._anchos_manuales.discard(columna)
             cambio = True
-        if cambio:
+        if cambio and self._pendiente is None:
+            self._adaptar_espacio()
             self.sheet.refresh()
 
     def insert(self, parent, index, *, values=(), tags=(), iid=None):
@@ -462,6 +552,8 @@ class TablaVisor(tk.Frame):
 
     def delete(self, *items):
         eliminados = set(items)
+        if eliminados and self._total_remoto is None:
+            self.sheet.deselect("all")
         self._orden = [i for i in self._orden if i not in eliminados]
         for i in items:
             self._filas.pop(i, None)
@@ -474,7 +566,25 @@ class TablaVisor(tk.Frame):
     def set(self, item, column):
         return self._filas[item]['values'][self._columnas.index(column)]
 
+    def rellenar_columna(self, columna, valor):
+        indice = self._columnas.index(columna)
+        for fila in self._filas.values():
+            valores = list(fila["values"])
+            valores[indice] = valor
+            fila["values"] = tuple(valores)
+        self._programar()
+
+    def actualizar_celda(self, item, columna, valor):
+        indice = self._columnas.index(columna)
+        valores = list(self._filas[item]["values"])
+        valores[indice] = valor
+        self._filas[item]["values"] = tuple(valores)
+        ids = self.items_pagina()
+        if item in ids:
+            self.sheet.set_cell_data(ids.index(item), indice, valor, redraw=True)
+
     def ordenar(self, ids):
+        self.selection_remove()
         self._orden = list(ids)
         self._pagina = 0
         self._programar()
@@ -502,13 +612,13 @@ class TablaVisor(tk.Frame):
         self.sheet.see(row=self.items_pagina().index(item))
 
     def bind(self, sequence=None, func=None, add=None):
-        if sequence in ('<Double-1>', '<Button-2>', '<Button-3>'):
+        if sequence in ('<Double-1>', '<Button-2>', '<Button-3>', '<Control-Button-1>', '<Return>'):
             return self.sheet.MT.bind(sequence, func, add='+')
         return super().bind(sequence, func, add)
 
     def focus(self, item=None):
         if item is not None:
-            self.see(item)
+            self.selection_set(item)
             self.focus_set()
         seleccion = self.selection()
         return seleccion[0] if seleccion else ""
@@ -535,15 +645,17 @@ class TablaVisor(tk.Frame):
             comando = self._cabeceras[self._visibles[col]]['command']
             if comando:
                 comando()
-            else:
+            elif self._total_remoto is None:
+                # Las vistas paginadas desde el origen requieren orden global allí.
                 clave = self._visibles[col]
                 self._orden_desc = not self._orden_desc if clave == self._orden_columna else False
                 self._orden_columna = clave
                 indice = self._columnas.index(clave)
                 def valor(iid):
-                    dato = str(self._filas[iid]['values'][indice] or '')
+                    valor_celda = self._filas[iid]['values'][indice]
+                    dato = '' if valor_celda is None else str(valor_celda)
                     try:
-                        return (1, float(dato))
+                        return (1, float(dato.replace('$', '').replace(',', '')))
                     except ValueError:
                         return (0, dato.casefold())
                 self.ordenar(sorted(self._orden, key=valor, reverse=self._orden_desc))

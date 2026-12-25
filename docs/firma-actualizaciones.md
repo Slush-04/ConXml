@@ -1,4 +1,4 @@
-# Firma gratuita de actualizaciones
+# Firma de actualizaciones y recuperación de claves
 
 ConXml exige una firma Ed25519 para el ZIP y el Setup de cada actualización de
 producción. La firma vincula repositorio, versión, nombre, tipo, tamaño y SHA-256.
@@ -17,9 +17,7 @@ instalación inicial auténtica y del equipo de firma protegido.
 
 ## Preparación y respaldo
 
-La clave ya quedó creada en este Mac. `src/conxml/update_trust.py` contiene su
-parte pública y debe incluirse en el siguiente build. PyInstaller comprueba que
-ambos ejecutables incorporen exactamente las claves públicas configuradas.
+La configuración pública está en `src/conxml/update_trust.py`. PyInstaller comprueba que ambos ejecutables incorporen las claves públicas configuradas. La clave que firma actualizaciones es independiente de las claves del [servicio de licencias](licencias-cloud.md) y de la e.firma de los clientes.
 
 Para recuperar la configuración pública desde el mismo llavero, sin rotar claves:
 
@@ -27,9 +25,7 @@ Para recuperar la configuración pública desde el mismo llavero, sin rotar clav
 .venv-mac/bin/python scripts/sign_updates.py keygen
 ```
 
-Guarda una copia cifrada de la clave fuera del repositorio y conserva su
-contraseña en tu gestor de contraseñas. El comando pregunta la contraseña de
-forma oculta y no sobrescribe archivos existentes:
+Guarda una copia cifrada de la clave fuera del repositorio y conserva su contraseña en tu gestor de contraseñas. El comando solicita dos veces una contraseña de al menos 12 caracteres, sin mostrarla, y rechaza un archivo de destino existente.
 
 ```bash
 .venv-mac/bin/python scripts/sign_updates.py backup-key "$HOME/ConXml-update-signing-backup.pem"
@@ -48,36 +44,26 @@ resolver un error del llavero.
 
 ## Firmar y publicar una versión
 
-1. Compila con `windows-release.yml` después de incluir la clave pública y estos
-   cambios. Descarga y descomprime **todo** el artefacto `ConXml-Windows-dist` en
-   una carpeta local, preservando `installer/`. Prueba el Setup antes de firmar.
-2. En este Mac, firma los dos archivos exactos que revisaste. Por ejemplo:
+El [flujo administrativo](flujo-administrador.md) admite dos formas de preparar las firmas. Un administrador compatible puede usar `ConXml-Build-Manifest` de la ejecución autenticada sin descargar los paquetes en el equipo del editor. El script de este repositorio trabaja directamente con los archivos descargados. En ambos casos **Windows publish** descarga los binarios de la ejecución y verifica las dos firmas antes de publicar.
+
+El manifiesto identifica la ejecución y el commit. Cada firma cubre el esquema, repositorio, versión, tipo, nombre, tamaño, SHA-256 e identificador de clave del paquete. El título y las notas de publicación se envían por separado.
+
+### Firma manual con los archivos
+
+1. Descarga `ConXml-Windows-dist` de la ejecución aprobada y descomprímelo conservando `installer/`. Revisa el ZIP y el Setup del mismo build. En los ejemplos sustituye `0.3.1` por la versión compilada.
+2. Comprueba que tengas `ConXml-0.3.1-windows-x64.zip` e `installer/ConXml-Setup-0.3.1-windows-x64.exe` en la carpeta. Desde la raíz del proyecto, firma los archivos en el equipo del editor.
 
    ```bash
-   .venv-mac/bin/python scripts/sign_updates.py sign /ruta/build-aprobado --version 0.3.0
+   .venv-mac/bin/python scripts/sign_updates.py sign /ruta/build-aprobado --version 0.3.1
    ```
 
-   La carpeta debe contener `ConXml-0.3.0-windows-x64.zip` y
-   `installer/ConXml-Setup-0.3.0-windows-x64.exe`. Se genera
-   `update-signatures.json`, que contiene solamente firmas y metadatos públicos.
-3. En GitHub Actions ejecuta `Windows publish` con la versión, el `build_run_id`,
-   el título, las notas y el contenido completo de `update-signatures.json` en
-   `signatures_json`. Puedes copiar ese JSON; no contiene la clave privada.
-4. El workflow descarga el build elegido, verifica ambas firmas con la clave
-   pública y compara los bytes de los artefactos antes de publicar. Sube un
-   archivo `.sig.json` junto a cada ZIP y Setup y verifica también su digest.
-   Si el build cambió o falta una firma, la publicación falla.
+3. El resultado es `update-signatures.json` en la carpeta del build. Para verificarlo localmente y escribir un archivo `.sig.json` junto a cada paquete sin acceder al llavero, ejecuta lo siguiente.
 
-Para verificar localmente y generar esos mismos sidecars, sin acceder al llavero:
+   ```bash
+   .venv-mac/bin/python scripts/sign_updates.py verify /ruta/build-aprobado --version 0.3.1 --signatures-file /ruta/build-aprobado/update-signatures.json
+   ```
 
-```bash
-.venv-mac/bin/python scripts/sign_updates.py verify /ruta/build-aprobado --version 0.3.0 --signatures-file /ruta/build-aprobado/update-signatures.json
-```
-
-El árbol local de `ConXml-UpdateManager` ya descarga ambos artefactos, los firma
-con la clave existente del llavero y envía `signatures_json`. Hay que integrar
-ambos repositorios antes de publicar. La clave privada permanece en el llavero;
-GitHub Actions solo recibe los documentos públicos de firma.
+4. Inicia **Windows publish** con la versión, el identificador de compilación, título, notas y el contenido completo de `update-signatures.json` como `signatures_json`. Si se reconstruyeron los paquetes, vuelve a obtener el manifiesto o los archivos de esa ejecución antes de firmar.
 
 ## Comprobación en el cliente y transición
 
@@ -87,8 +73,7 @@ de tamaño, destinos permitidos y comprobación SHA-256. El helper comprueba los
 hashes fijados al preparar los binarios, antes de copiarlos y antes de ejecutarlos;
 el Setup también se comprueba después de esperar el cierre de ConXml.
 
-Las versiones publicadas anteriormente no tienen estas firmas. Los clientes
-nuevos las rechazan y exigen una versión posterior firmada. Las instalaciones
+[La publicación v0.3.0](https://github.com/Slush-04/ConXml/releases/tag/v0.3.0) incluye un `.sha256` y un `.sig.json` para cada paquete de Windows x64. El cliente con esta protección exige que la actualización sea posterior a la versión instalada y tenga una firma válida. Las instalaciones
 antiguas continúan usando su verificador anterior hasta que reciban la primera
 actualización con esta protección; instalar ese primer Setup desde un canal
 controlado es la forma de establecer confianza inicial.

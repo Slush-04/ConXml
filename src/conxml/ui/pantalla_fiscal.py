@@ -1,11 +1,12 @@
 """Expediente por cliente y control de certificados de todo el despacho."""
 import webbrowser
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
 from conxml import estado_local, servicios, vencimientos
 from conxml.archivos import abrir_local
+from conxml.ui.tabla_visor import TablaVisor
 from conxml.ui import theme as th
 from conxml.ui.widgets import BarraAdaptable, BotonPrimario, BotonSecundario, Encabezado, PanelCard, texto_adaptable
 
@@ -30,23 +31,17 @@ class PanelFiscal(ctk.CTkFrame):
                                     font=(th.FUENTE, th.TAM_BODY, "bold"))
         self.resumen.grid(row=0, column=0, sticky="ew", padx=12, pady=6)
         texto_adaptable(self.resumen, panel)
-        self.tabla = ttk.Treeview(panel, columns=tuple(columnas), show="headings", height=4,
-                                  style="Tabla.Treeview", selectmode="browse")
+        self.tabla = TablaVisor(panel, columns=columnas, seleccion_por_filas=True)
         for nombre, ancho in columnas.items():
-            self.tabla.heading(nombre, text=nombre, anchor="w")
-            self.tabla.column(nombre, width=ancho, minwidth=ancho)
+            self.tabla.heading(nombre, text=nombre)
+            self.tabla.column(nombre, width=ancho)
         for estado, color in (("Vencido", th.ROJO), ("Por vencer", th.AMBAR),
                               ("Vigente", th.VERDE), ("Pendiente", th.ROJO), ("Revisar", th.ROJO)):
             self.tabla.tag_configure(estado, foreground=color)
-        self.tabla.grid(row=1, column=0, sticky="nsew", padx=(10, 0))
-        vertical = ttk.Scrollbar(panel, orient="vertical", command=self.tabla.yview)
-        vertical.grid(row=1, column=1, sticky="ns", padx=(0, 8))
-        horizontal = ttk.Scrollbar(panel, orient="horizontal", command=self.tabla.xview)
-        horizontal.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 8))
-        self.tabla.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        self.tabla.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 8))
         self.tabla.bind("<Double-1>", lambda e: self.abrir())
         self.tabla.bind("<Return>", lambda e: self.abrir())
-        self.tabla.bind("<<TreeviewSelect>>", lambda e: self.seleccion())
+        self.tabla.sheet.bind("<<SheetSelect>>", lambda e: self.seleccion())
         self.acciones = BarraAdaptable(self)
         self.acciones.grid(row=3, column=0, sticky="ew", padx=16, pady=6)
         self.boton_abrir = self.acciones.agregar(BotonSecundario(self.acciones, "Abrir archivo", self.abrir))
@@ -63,7 +58,8 @@ class PanelFiscal(ctk.CTkFrame):
 
     def mostrar(self, filas):
         previo = self.elegido()
-        posicion = self.tabla.yview()[0]
+        posicion = self.tabla.sheet.MT.yview()[0]
+        restaurar = None
         self.tabla.delete(*self.tabla.get_children())
         self.objetos.clear()
         filtro = self.buscar.get().strip().casefold()
@@ -73,10 +69,10 @@ class PanelFiscal(ctk.CTkFrame):
             iid = self.tabla.insert("", "end", values=valores, tags=(estado,))
             self.objetos[iid] = objeto
             if previo == objeto:
-                self.tabla.focus(iid)
-                self.tabla.selection_set(iid)
-        if self.elegido():
-            self.tabla.yview_moveto(posicion)
+                restaurar = iid
+        if restaurar is not None:
+            self.tabla.selection_set(restaurar)
+            self.tabla.sheet.set_yview(posicion)
         self.seleccion()
 
     def seleccion(self):

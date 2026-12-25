@@ -67,6 +67,20 @@ def icono_tabla(nombre: str) -> ctk.CTkImage:
     return Icono(imagen, tamano)
 
 
+def iconos_actualizacion(master, color):
+    """Flecha móvil con el contorno fijo para el aviso de descarga."""
+    cuadros = []
+    for dy in range(5):
+        imagen = Image.new("RGBA", (144, 144))
+        dibujo = ImageDraw.Draw(imagen)
+        dibujo.ellipse((6, 6, 138, 138), outline=color, width=11)
+        y = 84 + 6 * dy
+        dibujo.line((72, y - 56, 72, y), fill=color, width=12)
+        dibujo.line([(45, y - 26), (72, y), (99, y - 26)], fill=color, width=12, joint="curve")
+        cuadros.append(Icono(imagen, (22, 22), master))
+    return cuadros
+
+
 def icono(nombre: str, color: str, tamano: int = 18, *, master=None) -> Icono:
     escala = 6
     imagen = Image.new("RGBA", (24 * escala, 24 * escala))

@@ -5,7 +5,7 @@ import tkinter as tk
 import json
 import sqlite3
 import time
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from conxml.archivos import abrir_local
 from tkinter import filedialog, messagebox, ttk
@@ -21,12 +21,11 @@ from conxml.sat.descarga_masiva import (
     CredencialEFirma,
     ErrorDescargaSAT,
     FiltroDescarga,
-    RespuestaSAT,
 )
 from conxml.sat.seguimiento import ResultadoSeguimiento, procesar_solicitud
+from conxml.sat.solicitudes_rep import enviar, planificar
 from conxml.sat.archivo_solicitudes import conservar_paquete, exportar_paquetes, limpiar_vencidas, paquetes_locales
 from conxml.sat.periodicas import ejecutar_pendientes, planes
-from conxml.sat.autorizacion_periodica import cargar_firma
 from conxml.ui import responsive as resp
 from conxml.ui.tabla_visor import TablaVisor
 from conxml.ui import theme as th
@@ -46,10 +45,29 @@ TIPOS = {"Todos": "", "Ingreso": "I", "Egreso": "E", "Traslado": "T", "Nómina":
 INTERVALO_SEGUIMIENTO_MS = 60_000
 
 
+INACTIVIDAD_FIRMA = 30 * 60
+
+
+def _abrir_firma(acceso):
+    if isinstance(acceso, CredencialEFirma):
+        return acceso
+    return CredencialEFirma.cargar(*acceso)
+
+
+def _refrescar_cotejo(app):
+    if hasattr(app, "actualizar_cotejo"):
+        app.actualizar_cotejo()
+    pantalla = app._pantallas.get("cotejo")
+    if pantalla and app._pantalla_actual is pantalla:
+        pantalla.cargar("ver")
+
+
 class PantallaDescargas(ctk.CTkFrame):
     def __init__(self, parent: ctk.CTkFrame, app) -> None:
         super().__init__(parent, fg_color="transparent")
         self.app = app
+        self._sesiones_manuales = {}
+        self._origen_acceso = None
         self._firmas_activas: dict[str, CredencialEFirma] = {}
         self._revision_after: str | None = None
         self._periodica_after = None
@@ -96,7 +114,7 @@ class PantallaDescargas(ctk.CTkFrame):
         ctk.CTkEntry(cred, textvariable=self._key, placeholder_text="Selecciona el archivo .key").grid(row=4, column=0, padx=(0, 8), pady=(2, 8), sticky="ew")
         BotonSecundario(cred, "Examinar", self._elegir_key, image=icono("boveda", th.TEXTO, 16)).grid(row=4, column=1, pady=(2, 8))
         ctk.CTkLabel(cred, text="Contraseña de .key", text_color=th.TEXTO, anchor="w").grid(row=5, column=0, columnspan=2, sticky="ew")
-        ctk.CTkEntry(cred, textvariable=self._password, show="●", placeholder_text="Se usa solo durante la operación").grid(row=6, column=0, columnspan=2, pady=(2, 8), sticky="ew")
+        ctk.CTkEntry(cred, textvariable=self._password, show="●", placeholder_text="La sesión vence tras 30 min de inactividad").grid(row=6, column=0, columnspan=2, pady=(2, 8), sticky="ew")
         acciones_firma = BarraAdaptable(cred)
         acciones_firma.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self._btn_guardar_firma = BotonSecundario(acciones_firma, "Guardar e.firma", self._guardar_archivos_firma)
@@ -138,7 +156,7 @@ class PantallaDescargas(ctk.CTkFrame):
                 entrada = SelectorFecha(grupo, variable=variable, anio_completo=True)
             entrada.pack(fill="x", pady=(2, 0))
         self._chk_ampliar_pagos = ctk.CTkCheckBox(
-            solicitud, text="Buscar REP emitidos después del periodo", variable=self._ampliar_pagos,
+            solicitud, text="Añadir REP emitidos después del periodo", variable=self._ampliar_pagos,
             command=self._alternar_ampliacion_pagos, text_color=th.TEXTO,
             font=(th.FUENTE, th.TAM_NOTA),
         )
@@ -150,8 +168,9 @@ class PantallaDescargas(ctk.CTkFrame):
         SelectorFecha(self._panel_ampliar_pagos, variable=self._emitidos_hasta, anio_completo=True).grid(row=0, column=1, sticky="ew")
         self._panel_ampliar_pagos.grid_remove()
         nota = ctk.CTkLabel(
-            solicitud, text="El SAT descarga por fecha de emisión. Para incluir REP tardíos, amplía hasta una fecha conocida; "
-            "después selecciona Fecha de pago en Conciliación de pagos. Los XML aún no emitidos o fuera del rango no se incluyen.",
+            solicitud, text="Se conserva el periodo y tipo elegidos. Al activar la casilla, ConXml revisa la bóveda "
+            "y solicita por separado solo pagos (P) desde el día siguiente hasta el corte. "
+            "Consulta Fecha de pago en Pagos-PPD.",
             text_color=th.TEXTO_SECUNDARIO, justify="left", anchor="w", font=(th.FUENTE, th.TAM_NOTA),
         )
         nota.grid(row=4, column=0, sticky="ew", pady=(6, 4))
@@ -162,7 +181,7 @@ class PantallaDescargas(ctk.CTkFrame):
 
         historial = PanelCard(self._contenedor)
         historial.pack(fill="both", expand=True, pady=(0, 8))
-        historial.rowconfigure(1, weight=1)
+        historial.rowconfigure(1, weight=1, minsize=370)
         historial.columnconfigure(0, weight=1)
         cabecera = ctk.CTkFrame(historial, fg_color="transparent")
         cabecera.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 8))
@@ -170,41 +189,54 @@ class PantallaDescargas(ctk.CTkFrame):
         cabecera.columnconfigure(0, weight=1)
         self._estado_lbl.grid(row=0, column=0, sticky="ew", padx=(0, 12))
         self._estado_lbl.configure(anchor="w", justify="left", wraplength=380)
-        texto_adaptable(self._estado_lbl, cabecera, margen=200)
+        texto_adaptable(self._estado_lbl, cabecera, margen=530)
+        self._filas_historial = []
+        self._cliente_historial = None
+        ctk.CTkLabel(cabecera, text="Tipo").grid(row=0, column=1, padx=(0, 6))
+        self._tipo_historial = ctk.CTkComboBox(cabecera, width=204, height=32,
+            state="readonly", values=["Sin filtro"],
+            command=lambda _: self._renderizar_historial(self._filas_historial))
+        self._tipo_historial.grid(row=0, column=2, padx=(0, 10))
         self._btn_verificar = BotonSecundario(cabecera, "Consultar / descargar", self._verificar)
-        self._btn_verificar.grid(row=0, column=1, sticky="e")
+        self._btn_verificar.grid(row=0, column=3, sticky="e")
         BotonSecundario(cabecera, "Conciliación SAT", lambda: self.app.navegar("cotejo")).grid(
-            row=0, column=2, padx=(8, 0))
+            row=0, column=4, padx=(8, 0))
         marco = ctk.CTkFrame(historial, fg_color="transparent")
         marco.grid(row=1, column=0, sticky="nsew", padx=16, pady=(0, 16))
         marco.rowconfigure(0, weight=1); marco.columnconfigure(0, weight=1)
-        self._tabla = TablaVisor(marco, columns=("id", "direccion", "periodo", "estado", "cfdis", "mensaje", "bajar"),
+        self._tabla = TablaVisor(marco, columns=("id", "direccion", "clase", "periodo", "fecha_solicitud", "estado", "cfdis", "mensaje", "bajar"),
                                  seleccion_por_filas=True)
         self._tabla.sheet.set_options(empty_horizontal=0, empty_vertical=0)
         self._tabla.sheet.disable_bindings('column_width_resize')
         for col, titulo, ancho in (
-            ("id", "Solicitud SAT", 165), ("direccion", "Tipo", 76),
-            ("periodo", "Periodo", 132), ("estado", "Estado", 90),
+            ("id", "Folio SAT", 145), ("direccion", "Dirección", 85), ("clase", "Solicitud · tipo", 158),
+            ("periodo", "Emisión", 158), ("fecha_solicitud", "Fecha de solicitud", 155), ("estado", "Estado", 90),
             ("cfdis", "CFDI", 58), ("mensaje", "Respuesta SAT", 210),
             ("bajar", "Bajar", 50),
         ):
             self._tabla.heading(col, text=titulo)
             self._tabla.column(
                 col, width=ancho, minwidth=70 if col == "mensaje" else 48,
-                anchor="w", stretch=(col == "mensaje"),
+                stretch=(col == "mensaje"),
             )
         self._tabla.grid(row=0, column=0, sticky="nsew")
         self._icono_bajar = icono(
             "descargas", th.PRIMARIO, master=self._tabla
         ).create_scaled_photo_image(1, "light")
         self._descargables = set()
+        self._iconos_visibles = {}
         self._tabla.sheet.bind('<<SheetRedrawn>>', self._dibujar_bajar, add='+')
         tk.Misc.bind(self._tabla.sheet.MT, '<ButtonRelease-1>', self._clic_bajar, add='+')
         tk.Misc.bind(self._tabla.sheet.MT, '<Configure>', self._programar_ajuste_historial, add='+')
-        nota_historial = ctk.CTkLabel(historial, text='Descargas normales · ZIP durante 14 días. Para conciliaciones, selecciona la fila y pulsa Consultar / descargar.',
+        self._ayuda_historial = "Selecciona una fila para ver el folio y la respuesta completa. Los ZIP se conservan 14 días."
+        nota_historial = ctk.CTkLabel(historial, text=self._ayuda_historial,
                                     text_color=th.TEXTO_SECUNDARIO, font=(th.FUENTE, th.TAM_NOTA), anchor='w', justify='left')
         nota_historial.grid(row=2, column=0, sticky='ew', padx=16, pady=(0, 12))
+        self._detalle_historial = nota_historial
+        self._tabla.sheet.bind("<<SheetSelect>>", self._mostrar_detalle_historial, add="+")
         texto_adaptable(nota_historial, historial, margen=32)
+        for widget in (self._contenedor._parent_canvas, formulario, cabecera, nota_historial):
+            tk.Misc.bind(widget, "<Configure>", self._programar_ajuste_historial, add="+")
         texto_adaptable(self._cliente_lbl, self._contenedor)
         self.botones = [self._btn_solicitar, self._btn_verificar, self._btn_seguimiento]
         tk.Misc.bind(formulario, "<Configure>", self._al_redimensionar_formulario, add="+")
@@ -261,6 +293,7 @@ class PantallaDescargas(ctk.CTkFrame):
         self._cliente_lbl.configure(text=f"Cliente activo: {detalle['nombre'] if detalle else cliente} · RFC: {rfc or 'falta registrar'}")
         self._rfc_visible = rfc
         self._mostrar_firma_cliente(cliente)
+        self.actualizar_indicador(rfc)
         self._actualizar_aviso_seguimiento()
         self._renderizar_historial(solicitudes)
 
@@ -276,7 +309,43 @@ class PantallaDescargas(ctk.CTkFrame):
         activo = self._rfc_visible in self._firmas_activas
         self._btn_seguimiento.configure(text="Detener seguimiento" if activo else "Activar seguimiento")
 
+    def actualizar_indicador(self, rfc=None):
+        cliente = self.app.cliente_actual
+        sesion = self._sesiones_manuales.get(cliente)
+        if sesion and (time.monotonic() >= sesion[2] or (rfc is not None and sesion[0].rfc != rfc)):
+            self._cerrar_manual(cliente)
+            return
+        indicador = getattr(self.app, "_indicador_firma", None)
+        if indicador is not None:
+            if sesion:
+                indicador.pack(anchor="w", padx=10, pady=(0, 7))
+            else:
+                indicador.pack_forget()
+
+    def _cerrar_manual(self, cliente):
+        sesion = self._sesiones_manuales.pop(cliente, None)
+        if sesion:
+            self.after_cancel(sesion[3])
+        if cliente == self.app.cliente_actual:
+            self.actualizar_indicador()
+
+    def _recordar_manual(self, cliente, fiel, rutas):
+        previa = self._sesiones_manuales.get(cliente)
+        if previa:
+            self.after_cancel(previa[3])
+        vence = time.monotonic() + INACTIVIDAD_FIRMA
+        timer = self.after(INACTIVIDAD_FIRMA * 1000, self._cerrar_manual, cliente)
+        self._sesiones_manuales[cliente] = (fiel, rutas, vence, timer)
+        self.actualizar_indicador()
+
+    def _recordar_acceso(self, fiel):
+        if self._origen_acceso:
+            cliente, rfc, rutas = self._origen_acceso
+            if fiel.rfc == rfc:
+                self._recordar_manual(cliente, fiel, rutas)
+
     def _guardar_firma(self, fiel: CredencialEFirma) -> None:
+        self._recordar_acceso(fiel)
         self._firmas_activas[fiel.rfc] = fiel
         self._actualizar_aviso_seguimiento()
         self._programar_revision(1_000)
@@ -293,16 +362,17 @@ class PantallaDescargas(ctk.CTkFrame):
             _, rfc = self._datos_cliente()
             if rfc in self._firmas_activas:
                 self._firmas_activas.pop(rfc)
+                self._cerrar_manual(self.app.cliente_actual)
                 self._programar_revision()
                 self._actualizar_aviso_seguimiento()
                 return
-            cer, key, password = self._credenciales()
+            acceso = self._credenciales()
         except ErrorDescargaSAT as exc:
             messagebox.showerror("Descarga SAT", str(exc), parent=self)
             return
 
         def trabajo():
-            fiel = CredencialEFirma.cargar(cer, key, password)
+            fiel = _abrir_firma(acceso)
             if fiel.rfc != rfc:
                 raise ErrorDescargaSAT("La e.firma no corresponde al RFC del cliente activo.")
             return fiel
@@ -365,6 +435,7 @@ class PantallaDescargas(ctk.CTkFrame):
             self._renderizar_historial(filas)
         if recuperados:
             self.app.actualizar_resumen()
+            _refrescar_cotejo(self.app)
             admin = self.app._pantallas.get("admin40")
             if admin:
                 admin._cargar_tabla()
@@ -399,6 +470,9 @@ class PantallaDescargas(ctk.CTkFrame):
         if self._revision_after is not None:
             self.after_cancel(self._revision_after)
             self._revision_after = None
+        for sesion in self._sesiones_manuales.values():
+            self.after_cancel(sesion[3])
+        self._sesiones_manuales.clear()
         self._firmas_activas.clear()
         super().destroy()
 
@@ -406,7 +480,16 @@ class PantallaDescargas(ctk.CTkFrame):
         self._limpiar_sesion()
 
     def _actividad_sesion(self, _evento=None) -> None:
-        if self.winfo_ismapped() and self._password.get():
+        if not self.winfo_ismapped():
+            return
+        cliente = self.app.cliente_actual
+        sesion = self._sesiones_manuales.get(cliente)
+        if sesion:
+            if time.monotonic() >= sesion[2]:
+                self._cerrar_manual(cliente)
+            else:
+                self._recordar_manual(cliente, sesion[0], sesion[1])
+        if self._password.get():
             self._ultima_actividad = time.monotonic()
             self._programar_caducidad()
 
@@ -449,8 +532,10 @@ class PantallaDescargas(ctk.CTkFrame):
             self._cliente_firma_visible = cliente
             self._password.set("")
             guardados = archivos_guardados(Config(), cliente)
-            self._cer.set(str(guardados[0]) if guardados else "")
-            self._key.set(str(guardados[1]) if guardados else "")
+            sesion = self._sesiones_manuales.get(cliente)
+            rutas = sesion[1] if sesion else guardados
+            self._cer.set(str(rutas[0]) if rutas else "")
+            self._key.set(str(rutas[1]) if rutas else "")
         guardados = archivos_guardados(Config(), cliente)
         if not guardados and cliente:
             aviso = revision_firma(Config(), cliente)
@@ -462,16 +547,19 @@ class PantallaDescargas(ctk.CTkFrame):
     def _guardar_archivos_firma(self) -> None:
         try:
             cliente, rfc = self._datos_cliente()
-            cer, key, password = self._credenciales()
-            fiel = CredencialEFirma.cargar(cer, key, password)
+            acceso = self._credenciales()
+            fiel = _abrir_firma(acceso)
             if fiel.rfc != rfc:
                 raise ErrorDescargaSAT("El RFC del certificado no corresponde al cliente activo.")
+            cer, key = self._cer.get().strip(), self._key.get().strip()
             cer_local, key_local = guardar_archivos(Config(), cliente, cer, key)
         except (ErrorDescargaSAT, ValueError, OSError) as exc:
             messagebox.showerror("e.firma local", str(exc), parent=self)
             return
         self._cer.set(str(cer_local))
         self._key.set(str(key_local))
+        self._password.set("")
+        self._recordar_manual(cliente, fiel, (str(cer_local), str(key_local)))
         self._mostrar_firma_cliente(cliente)
         messagebox.showinfo("e.firma local", f"Archivos guardados para este cliente en:\n{carpeta_firma(Config(), cliente)}\n\nLa contraseña no se guardó.", parent=self)
 
@@ -489,18 +577,30 @@ class PantallaDescargas(ctk.CTkFrame):
         except (ValueError, OSError) as exc:
             messagebox.showerror("e.firma local", str(exc), parent=self)
             return
+        self._cerrar_manual(cliente)
+        self._firmas_activas.pop(self._rfc_visible, None)
+        self._actualizar_aviso_seguimiento()
+        self._password.set("")
         if self._cer.get() == str(guardados[0]):
             self._cer.set("")
         if self._key.get() == str(guardados[1]):
             self._key.set("")
         self._mostrar_firma_cliente(cliente)
 
-    def _credenciales(self) -> tuple[str, str, str]:
-        cer, key, password = self._cer.get().strip(), self._key.get().strip(), self._password.get()
+    def _credenciales(self) -> tuple[str, str, str] | CredencialEFirma:
         if self._cliente_sesion is not None and self._cliente_sesion != self.app.cliente_actual:
             self._limpiar_sesion()
         if self._cliente_sesion is None:
             self._cliente_sesion = self.app.cliente_actual
+        cer, key, password = self._cer.get().strip(), self._key.get().strip(), self._password.get()
+        cliente, rfc = self._datos_cliente()
+        self._origen_acceso = (cliente, rfc, (cer, key))
+        self.actualizar_indicador(rfc)
+        sesion = self._sesiones_manuales.get(cliente)
+        if sesion and sesion[1] != (cer, key):
+            self._cerrar_manual(cliente)
+        elif sesion and not password:
+            return sesion[0]
         if not cer or not key or not password:
             raise ErrorDescargaSAT("Selecciona el .cer, el .key e ingresa la contraseña de la e.firma.")
         try:
@@ -524,67 +624,61 @@ class PantallaDescargas(ctk.CTkFrame):
 
     def _alternar_ampliacion_pagos(self) -> None:
         if self._ampliar_pagos.get():
-            self._tipo.set("Pago")
             self._panel_ampliar_pagos.grid()
         else:
             self._panel_ampliar_pagos.grid_remove()
 
-    def _filtro_solicitud(self, rfc: str) -> FiltroDescarga:
+    def _filtros_solicitud(self, rfc: str) -> tuple[FiltroDescarga, date | None]:
         desde = SelectorFecha._parsear(self._desde.get())
         hasta = SelectorFecha._parsear(self._hasta.get())
         if desde is None or hasta is None or hasta < desde:
             raise ErrorDescargaSAT("Revisa las fechas Desde y Hasta. Usa DD/MM/AAAA y un rango válido.")
-        tipo = TIPOS[self._tipo.get()]
+        if self._tipo.get() not in TIPOS:
+            raise ErrorDescargaSAT("Selecciona un tipo de CFDI válido.")
+        filtro = FiltroDescarga(rfc, self._direccion.get(), desde, hasta, TIPOS[self._tipo.get()])
+        filtro.validar()
+        ampliado = None
         if self._ampliar_pagos.get():
             ampliado = SelectorFecha._parsear(self._emitidos_hasta.get())
-            if ampliado is None or ampliado < hasta:
-                raise ErrorDescargaSAT("Emitidos hasta debe ser igual o posterior al final del periodo de pagos.")
-            hasta, tipo = ampliado, "P"
-        filtro = FiltroDescarga(rfc, self._direccion.get(), desde, hasta, tipo)
-        filtro.validar()
-        return filtro
+            if ampliado is None or ampliado <= hasta:
+                raise ErrorDescargaSAT("Emitidos hasta debe ser posterior al final del periodo.")
+        return filtro, ampliado
 
     def _solicitar(self) -> None:
         try:
             cliente, rfc = self._datos_cliente()
-            cer, key, password = self._credenciales()
-            filtro = self._filtro_solicitud(rfc)
-            with Catalogo(self.app.db_path) as catalogo:
-                anteriores = catalogo.solicitudes_descarga_cliente(cliente)
-            existente = next((fila for fila in anteriores if (
-                fila["rfc"] == filtro.rfc
-                and fila["direccion"] == filtro.direccion
-                and fila["fecha_inicial"] == filtro.fecha_inicial.isoformat()
-                and fila["fecha_final"] == filtro.fecha_final.isoformat()
-                and fila["tipo_comprobante"] == filtro.tipo_comprobante
-                and fila["estado"] in (None, 1, 2)
-            )), None)
-            if existente is not None:
-                self._tabla.selection_set(existente["id_sat"])
-                self._tabla.focus(existente["id_sat"])
-                messagebox.showinfo(
-                    "Descarga SAT",
-                    "Ya existe una solicitud pendiente con ese cliente y periodo. "
-                    "Consulta la solicitud del historial en lugar de volver a enviarla.",
-                    parent=self,
-                )
-                return
-        except (ErrorDescargaSAT, ValueError, KeyError) as exc:
+            filtro, ampliado = self._filtros_solicitud(rfc)
+        except (ErrorDescargaSAT, ValueError) as exc:
             messagebox.showerror("Descarga SAT", str(exc), parent=self)
             return
-        self._estado_lbl.configure(text="Enviando solicitud al SAT…")
+        # Capturar los campos de Tk aquí. Un plan ya cubierto no necesita e.firma.
+        try:
+            credenciales = self._credenciales()
+        except ErrorDescargaSAT as exc:
+            credenciales = None
+            motivo = str(exc)
+        config = Config()
+        texto = "Revisando REP en la bóveda y solicitando CFDI" if ampliado else "Solicitando CFDI al SAT"
+        self._estado_lbl.configure(text=texto + "…")
 
         def trabajo():
-            fiel = CredencialEFirma.cargar(cer, key, password)
-            sat = ClienteDescargaSAT(fiel)
-            try:
-                return sat.solicitar(filtro), fiel
-            finally:
-                sat.cerrar()
+            with Catalogo(self.app.db_path) as cat:
+                plan = planificar(cat, config, cliente, filtro, ampliado)
+                if not plan.envios:
+                    return plan, None
+                if credenciales is None:
+                    raise ErrorDescargaSAT(motivo)
+                fiel = _abrir_firma(credenciales)
+                sat = ClienteDescargaSAT(fiel)
+                try:
+                    enviar(cat, sat, cliente, plan)
+                finally:
+                    sat.cerrar()
+                return plan, fiel
 
         self.app.ejecutar(
-            trabajo, lambda resultado: self._presentar_solicitud(cliente, filtro, *resultado),
-            "Solicitando CFDI al SAT", al_error=self._presentar_error,
+            trabajo, lambda resultado: self._presentar_solicitud(cliente, *resultado),
+            texto, al_error=self._presentar_error,
         )
         self._password.set("")
 
@@ -597,26 +691,26 @@ class PantallaDescargas(ctk.CTkFrame):
         self._estado_lbl.configure(text=f"No se completó la operación: {mensaje}")
         messagebox.showerror("Descarga SAT", mensaje, parent=self)
 
-    def _presentar_solicitud(
-        self, cliente: str, filtro: FiltroDescarga, respuesta: RespuestaSAT,
-        fiel: CredencialEFirma | None = None,
-    ) -> None:
-        if not respuesta.id_solicitud:
-            messagebox.showerror("Descarga SAT", respuesta.mensaje or f"El SAT respondió con código {respuesta.cod_estatus or 'sin código'}.", parent=self)
-            self._estado_lbl.configure(text="No se generó una solicitud")
-            return
-        with Catalogo(self.app.db_path) as catalogo:
-            catalogo.guardar_solicitud_descarga(
-                cliente=cliente, rfc=filtro.rfc, direccion=filtro.direccion,
-                fecha_inicial=filtro.fecha_inicial.isoformat(), fecha_final=filtro.fecha_final.isoformat(),
-                tipo_comprobante=filtro.tipo_comprobante, id_sat=respuesta.id_solicitud,
-                cod_estatus=respuesta.cod_estatus, estado=1, mensaje=respuesta.mensaje,
-            )
-            filas = catalogo.solicitudes_descarga_cliente(cliente)
-        self._renderizar_historial(filas)
-        self._estado_lbl.configure(text=f"Solicitud registrada: {respuesta.mensaje or respuesta.cod_estatus}")
-        if fiel is not None:
+    def _presentar_solicitud(self, cliente, plan, fiel) -> None:
+        from conxml.diagnostico import sanitizar_texto
+
+        if plan.registrados:
             self._guardar_firma(fiel)
+        elif fiel is not None:
+            self._recordar_acceso(fiel)
+        if self.app.cliente_actual == cliente:
+            with Catalogo(self.app.db_path) as catalogo:
+                self._renderizar_historial(catalogo.solicitudes_descarga_cliente(cliente))
+            folios = plan.registrados[::-1] or plan.existentes
+            if folios and folios[0] in self._tabla.get_children():
+                self._tabla.selection_set(folios[0])
+                self._tabla.focus(folios[0])
+            aviso = f"Solicitudes nuevas: {len(plan.registrados)}. " + " ".join(plan.avisos)
+            self._estado_lbl.configure(text=aviso.strip())
+        if plan.errores:
+            detalle = sanitizar_texto(" ".join(plan.errores))
+            messagebox.showwarning("Descarga SAT",
+                                   f"Solicitudes registradas: {len(plan.registrados)}. {detalle}", parent=self)
 
     def _verificar(self) -> None:
         seleccion = self._tabla.selection()
@@ -627,7 +721,7 @@ class PantallaDescargas(ctk.CTkFrame):
             self._ver_cotejo(seleccion[0])
             return
         try:
-            cer, key, password = self._credenciales()
+            acceso = self._credenciales()
             cliente, _ = self._datos_cliente()
             with Catalogo(self.app.db_path) as catalogo:
                 fila = catalogo.obtener_solicitud_descarga(seleccion[0])
@@ -646,7 +740,7 @@ class PantallaDescargas(ctk.CTkFrame):
         datos["destino_guardado"] = str(config.carpeta_zip_sat if modo == "zip" else config.carpeta_boveda)
 
         def trabajo():
-            fiel = CredencialEFirma.cargar(cer, key, password)
+            fiel = _abrir_firma(acceso)
             if fiel.rfc and fiel.rfc != datos["rfc"]:
                 raise ErrorDescargaSAT("La e.firma seleccionada no corresponde a esta solicitud.")
             sat = ClienteDescargaSAT(fiel)
@@ -685,6 +779,7 @@ class PantallaDescargas(ctk.CTkFrame):
         self._estado_lbl.configure(text=texto)
         if respuesta.estado == 3:
             self.app.actualizar_resumen()
+            _refrescar_cotejo(self.app)
             admin = self.app._pantallas.get("admin40")
             if admin:
                 admin._cargar_tabla()
@@ -696,7 +791,10 @@ class PantallaDescargas(ctk.CTkFrame):
             return
         _, rfc = self._datos_cliente()
         periodo = Periodo(cliente, rfc, mes, direccion)
-        if estado == "Completada" or estado.startswith(("Rechazada ·", "Vencida ·", "Error ·")):
+        from conxml.sat.conciliar import pedidos
+        # Los rechazos históricos se consultan localmente. Las reservas activas
+        # necesitan el diálogo de revisión para poder liberarse.
+        if estado == "Completada" or not pedidos(Config(), periodo):
             self.app._crear_pantalla("cotejo").periodo_inicial = periodo
             self.app.navegar("cotejo")
         else:
@@ -708,38 +806,77 @@ class PantallaDescargas(ctk.CTkFrame):
         cliente = self.app.cliente_actual
         extras = solicitudes(getattr(self.app, "db_path", Config().db_path), cliente)
         self._conciliaciones = {}
+        if cliente != self._cliente_historial:
+            self._cliente_historial = cliente
+            self._tipo_historial.set("Sin filtro")
+        self._filas_historial = [dict(r) for r in filas]
+        filas = self._filas_historial
         total = len(filas) + len(extras)
+        nombres = {codigo: nombre for nombre, codigo in TIPOS.items()}
+
+        def etiqueta_tipo(fila):
+            tipo = nombres.get(fila.get("tipo_comprobante"), "—")
+            clase = fila.get("clase")
+            return f"{clase} · {tipo}" if clase else tipo
+
+        opciones = {etiqueta_tipo(f) for f in filas}
+        if extras:
+            opciones.add("Conciliación")
+        self._tipo_historial.configure(values=["Sin filtro", *sorted(opciones)])
+        filtro = self._tipo_historial.get()
+        if filtro not in opciones:
+            self._tipo_historial.set("Sin filtro")
+        else:
+            if filtro != "Conciliación":
+                extras = []
+            filas = [f for f in filas if etiqueta_tipo(f) == filtro]
+        visibles = len(filas) + len(extras)
+        cuenta = str(total) if visibles == total else f"{visibles} de {total}"
         self._descargables = set()
         seleccion = set(self._tabla.selection())
         self._estado_lbl.configure(
-            text=(f"{total} solicitudes de este cliente" if total
+            text=(f"{cuenta} solicitudes de este cliente" if total
                   else "Aún no hay solicitudes para este cliente.")
         )
         self._tabla.delete(*self._tabla.get_children())
+        registros = []
+
+        def agregar(fecha, iid, valores, orden=0):
+            instante = datetime.fromisoformat(fecha) if fecha else datetime.min
+            texto = instante.strftime("%d/%m/%Y %H:%M:%S") if fecha else "—"
+            registros.append((instante, orden, iid, (*valores[:4], texto, *valores[4:])))
+
         for mes, direccion, tipo, folio, estado, fecha, cantidad in extras:
             iid = f"cotejo-{tipo}-{mes}-{direccion}-{folio}"
             self._conciliaciones[iid] = (cliente, mes, direccion, estado)
             nombre = "Metadatos" if tipo == "Metadata" else "Recuperar faltantes"
-            self._tabla.insert("", "end", iid=iid, values=(folio or "Sin folio", direccion, mes,
-                estado, cantidad if cantidad is not None else "—", f"Conciliación · {nombre} · {fecha[:10]}", "—"))
-            if iid in seleccion:
-                self._tabla.selection_set(iid)
+            agregar(fecha, iid, (folio or "Sin folio", direccion, "Conciliación", mes,
+                estado, cantidad if cantidad is not None else "—", f"Conciliación · {nombre}", "—"))
         for fila in filas:
+            clase = fila.get("clase")
+            etiqueta = etiqueta_tipo(fila)
             desde = date.fromisoformat(fila['fecha_inicial']).strftime("%d/%m/%Y")
             hasta = date.fromisoformat(fila['fecha_final']).strftime("%d/%m/%Y")
             periodo = f"{desde} a {hasta}"
             estado = ESTADOS.get(fila["estado"], "Pendiente")
+            mensaje = fila["mensaje"] or fila["cod_estatus"] or estado
+            if clase == "Complementaria" and fila.get("desde_pago") and not fila.get("recuperado"):
+                inicio = date.fromisoformat(fila["desde_pago"])
+                fin = date.fromisoformat(fila["hasta_pago"])
+                mensaje = f"Pagos {inicio:%d/%m/%y}–{fin:%d/%m/%y} · {mensaje}"
             disponible = fila['estado'] not in (4, 5, 6) or bool(paquetes_locales(Config(), self.app.cliente_actual, fila['id_sat']))
             if disponible:
                 self._descargables.add(fila['id_sat'])
-            self._tabla.insert(
-                "", "end", iid=fila["id_sat"],
-                values=(fila["id_sat"], fila["direccion"], periodo, estado,
-                        fila["numero_cfdis"], fila["mensaje"] or fila["cod_estatus"],
-                        '' if disponible else '—'),
-            )
-            if fila["id_sat"] in seleccion:
-                self._tabla.selection_set(fila["id_sat"])
+            agregar(fila.get("creada_en"), fila["id_sat"],
+                    (fila["id_sat"], fila["direccion"], etiqueta, periodo, estado,
+                     fila["numero_cfdis"], mensaje, "" if disponible else "—"), fila.get("id", 0))
+        registros.sort(key=lambda r: r[:2], reverse=True)
+        for _, _, iid, valores in registros:
+            self._tabla.insert("", "end", iid=iid, values=valores)
+        for _, _, iid, _ in registros:
+            if iid in seleccion:
+                self._tabla.selection_set(iid)
+                break
 
     def _revision_periodica(self):
         self._periodica_after = None
@@ -757,6 +894,7 @@ class PantallaDescargas(ctk.CTkFrame):
                 self.app.registro(f"SAT periódico · {resultado['cliente']} · {resultado['tarea']}: {resultado['mensaje']}")
             if resultados:
                 self.app.actualizar_resumen()
+                _refrescar_cotejo(self.app)
             self._periodica_after = self.after(60_000, self._revision_periodica)
         def error(_exc):
             self._estado_lbl.configure(text='No se completó la tarea periódica. Revisa su configuración y autorización.')
@@ -784,21 +922,34 @@ class PantallaDescargas(ctk.CTkFrame):
 
     def _ajustar_historial(self):
         self._ajuste_historial = None
+        # El lienzo desplazable solo ajusta el ancho de su ventana interior.
+        # Dejar la altura natural cuando el formulario necesita desplazamiento.
+        pagina = self._contenedor
+        lienzo = pagina._parent_canvas
+        alto = lienzo.winfo_height()
+        objetivo = alto if alto > pagina.winfo_reqheight() else 0
+        if int(lienzo.itemcget(pagina._create_window_id, "height")) != objetivo:
+            lienzo.itemconfigure(pagina._create_window_id, height=objetivo)
         ancho = self._tabla.sheet.MT.winfo_width() - 6
         if ancho < 100:
             return
         # Proporciones estables: Respuesta SAT y el identificador reciben más espacio.
-        bases = {'id': 160, 'direccion': 76, 'periodo': 148, 'estado': 86,
-                 'cfdis': 56, 'mensaje': 200, 'bajar': 50}
+        bases = {'id': 156, 'direccion': 80, 'clase': 160, 'periodo': 158, 'fecha_solicitud': 155, 'estado': 86,
+                 'cfdis': 54, 'mensaje': 170, 'bajar': 50}
         total = sum(bases.values())
         anchos = {col: int(ancho * peso / total) for col, peso in bases.items()}
+        if ancho >= 1240:
+            anchos = bases.copy()
+            anchos['id'] = min(300, int(ancho * .23))
+            anchos['clase'] = 185
+            anchos['periodo'] = 190
         anchos['mensaje'] += ancho - sum(anchos.values())
         self._tabla.ajustar_anchos(anchos)
 
     def _clic_bajar(self, evento):
         columna = self._tabla.sheet.identify_column(evento, allow_end=False)
         fila = self._tabla.sheet.identify_row(evento, allow_end=False)
-        if columna != 6 or fila is None or fila >= len(self._tabla.items_pagina()):
+        if columna != len(self._tabla["columns"]) - 1 or fila is None or fila >= len(self._tabla.items_pagina()):
             return
         if getattr(self.app, '_ocupada', False):
             return
@@ -830,23 +981,21 @@ class PantallaDescargas(ctk.CTkFrame):
             return
         # Recuperar desde el SAT si aún no se bajó, o si es una solicitud anterior
         # a la incorporación de la caché de catorce días.
-        credenciales = None
         try:
             credenciales = self._credenciales()
-        except ErrorDescargaSAT:
-            pass
+        except ErrorDescargaSAT as exc:
+            self._presentar_error(exc)
+            return
+
         def trabajo():
-            if credenciales:
-                fiel = CredencialEFirma.cargar(*credenciales)
-            else:
-                fiel = cargar_firma(config, datos['cliente'], datos['rfc'])
+            fiel = _abrir_firma(credenciales)
             if fiel.rfc != datos['rfc']:
                 raise ErrorDescargaSAT('La e.firma no corresponde a esta solicitud.')
             sat = ClienteDescargaSAT(fiel)
             try:
                 resultado = procesar_solicitud(sat, self.app.db_path, datos, config)
                 if resultado.respuesta.estado != 3:
-                    return False
+                    return False, fiel
                 with Catalogo(self.app.db_path) as cat:
                     actual = dict(cat.obtener_solicitud_descarga(solicitud))
                 for paquete in json.loads(actual['paquetes_json'] or '[]'):
@@ -854,11 +1003,14 @@ class PantallaDescargas(ctk.CTkFrame):
                     if clave_segura(paquete) not in existentes:
                         conservar_paquete(sat.descargar_paquete(datos['rfc'], paquete), config,
                                           datos['cliente'], solicitud, paquete)
-                return bool(paquetes_locales(config, datos['cliente'], solicitud))
+                return bool(paquetes_locales(config, datos['cliente'], solicitud)), fiel
             finally:
                 sat.cerrar()
-        def presentar(disponible):
+        def presentar(respuesta):
+            disponible, fiel = respuesta
+            self._recordar_acceso(fiel)
             self.al_mostrar()
+            _refrescar_cotejo(self.app)
             if disponible:
                 self._elegir_descarga(datos)
             else:
@@ -894,18 +1046,38 @@ class PantallaDescargas(ctk.CTkFrame):
         BotonSecundario(dialogo, 'Extraer XML', lambda: guardar(True)).pack(padx=16, fill='x')
         dialogo.after(80, dialogo.grab_set)
 
+    def _mostrar_detalle_historial(self, _evento=None):
+        seleccion = self._tabla.selection()
+        detalle = self._ayuda_historial
+        if seleccion:
+            fila = seleccion[0]
+            detalle = f"{self._tabla.set(fila, 'id')} · {self._tabla.set(fila, 'mensaje')}"
+        if self._detalle_historial.cget("text") != detalle:
+            self._detalle_historial.configure(text=detalle)
+
     def _dibujar_bajar(self, _evento=None):
+        self._mostrar_detalle_historial()
         lienzo = self._tabla.sheet.MT
-        lienzo.delete('conxml_bajar')
         columnas = lienzo.col_positions
-        if len(columnas) < 8:
+        if len(columnas) < len(self._tabla["columns"]) + 1:
+            lienzo.delete('conxml_bajar')
+            self._iconos_visibles.clear()
             return
-        x = (columnas[6] + columnas[7]) / 2
+        x = (columnas[-2] + columnas[-1]) / 2
         filas = lienzo.row_positions
         inicio, final = lienzo.canvasy(0), lienzo.canvasy(lienzo.winfo_height())
+        posiciones = set()
         for fila, solicitud in enumerate(self._tabla.items_pagina()):
             if solicitud not in self._descargables or fila + 1 >= len(filas):
                 continue
             y = (filas[fila] + filas[fila + 1]) / 2
             if inicio <= y <= final:
-                lienzo.create_image(x, y, image=self._icono_bajar, tags=('conxml_bajar',))
+                posiciones.add((x, y))
+        # Los iconos ya se mueven con Canvas. Cambiar solo los que entran o salen.
+        for punto in self._iconos_visibles.keys() - posiciones:
+            lienzo.delete(self._iconos_visibles.pop(punto))
+        for punto in posiciones - self._iconos_visibles.keys():
+            self._iconos_visibles[punto] = lienzo.create_image(
+                *punto, image=self._icono_bajar, tags=('conxml_bajar',))
+        if posiciones:
+            lienzo.tag_raise('conxml_bajar')

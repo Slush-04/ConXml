@@ -6,8 +6,9 @@ import customtkinter as ctk
 
 from conxml import conciliacion as m
 from conxml.config import Config
-from conxml.sat import conciliar as sat
+from conxml.sat import conciliar as sat, metadatos
 from conxml.ui import responsive, theme as th
+from conxml.ui.seguimiento_metadatos import RECOMENDACION_METADATOS
 from conxml.ui.widgets import BotonPrimario, BotonSecundario
 
 ACCIONES = {
@@ -47,7 +48,9 @@ def procesar(config, periodo, accion, secreto):
         resultado = m.comparar(config, periodo, recuperados=recuperados)
         if resultado["pendientes"]:
             return "Solicitud pendiente. Usa Consultar avance para retomarla sin repetir el envío."
-        return f"{resultado['cierre']} · {resultado['diferencias']} por revisar. {nota}"
+        return f"{resultado['cierre']} · {resultado['recuperar']} para recuperar · {resultado['revisar']} para revisar. {nota}"
+    except sat.ErrorIncorporacion as exc:
+        return str(exc)
     except Exception:
         return ("No se completó la operación. Revisa el estado del envío antes de repetirlo. "
                 "Los datos incompletos no confirman la cobertura del mes.")
@@ -65,7 +68,7 @@ class DescargaConciliacion(ctk.CTkToplevel):
         self.transient(panel.winfo_toplevel())
         responsive.ajustar_dialogo(self, panel, 530, 420, (460, 390))
         self.columnconfigure(0, weight=1)
-        ctk.CTkLabel(self, text="Conciliación automática", font=(th.FUENTE, 21, "bold")).grid(
+        ctk.CTkLabel(self, text="Conciliación mensual", font=(th.FUENTE, 21, "bold")).grid(
             row=0, column=0, sticky="w", padx=24, pady=(20, 2))
         ctk.CTkLabel(self, text=f"{rfc}   ·   Todos los tipos de CFDI del mes").grid(
             row=1, column=0, sticky="w", padx=24)
@@ -76,7 +79,7 @@ class DescargaConciliacion(ctk.CTkToplevel):
         direccion = "Emitidos"
         local = self.app._pantallas.get("cotejo")
         if local and local.cliente == cliente:
-            mes = local.anio.get()+"-"+local.mes.get()
+            mes = local.periodo_seleccionado()
             if local.sentido.get() in m.SENTIDOS:
                 direccion = local.sentido.get()
         if periodo:
@@ -115,8 +118,9 @@ class DescargaConciliacion(ctk.CTkToplevel):
         pedidos = sat.pedidos(self.configuracion, self.periodo())
         if pedidos:
             tipo, folio, estado, _ = pedidos[0]
-            self.estado.configure(text=f"{tipo} · {estado}\n{folio or 'Sin folio confirmado'}")
-            self.accion.set("Consultar avance" if estado == "En proceso" else "Liberar envío incierto o vencido")
+            detalle = "" if estado == "En proceso" else "\n" + metadatos.explicar(estado)
+            self.estado.configure(text=f"{tipo} · {estado}\n{folio or 'Sin folio confirmado'}{detalle}")
+            self.accion.set("Consultar avance" if sat.en_curso(estado) else "Liberar envío incierto o vencido")
         else:
             self.estado.configure(text="Sin solicitudes pendientes en este periodo.")
             if self.solo_avance:
@@ -124,7 +128,7 @@ class DescargaConciliacion(ctk.CTkToplevel):
             else:
                 filas = m.comparar(self.configuracion, self.periodo(), registrar=False)["filas"]
                 valores = ["Solicitar metadatos", "Validar estatus de diferencias"]
-                if any(f["estado"] in m.FALTAN and f["sat"]=="Vigente" for f in filas):
+                if any(m.recuperable(f) for f in filas):
                     valores.append("Recuperar faltantes")
                 self.accion.configure(values=valores)
                 self.accion.set("Solicitar metadatos")
@@ -142,17 +146,22 @@ class DescargaConciliacion(ctk.CTkToplevel):
             return self.actualizar()
         if accion in ("avance","liberar") and not pendientes:
             return self.actualizar()
+        seguimiento = accion == "sat" or (accion == "avance" and pendientes[0][0] == "Metadata")
+        revisiones = []
         secreto = []
         if accion in ("liberar", "validar"):
-            if accion == "liberar" and pendientes[0][2] == "En proceso":
+            if accion == "liberar" and sat.en_curso(pendientes[0][2]):
                 return self.actualizar()
             aviso = ("¿Ya revisaste el envío en el SAT? Descartar la reserva local permite repetir la solicitud."
                      if accion == "liberar" else "¿Consultar en el SAT el estatus de las diferencias locales del mes?")
             if not messagebox.askyesno(self.accion.get(), aviso, parent=self):
                 return
         else:
+            nota = "Seguimiento de metadatos durante 30 min con la e.firma en memoria.\n" if seguimiento else ""
+            if accion == "sat":
+                nota = f"\n{RECOMENDACION_METADATOS}\n\n{nota}"
             clave = simpledialog.askstring(self.accion.get(),
-                f"{p.rfc} · {p.mes} · {p.direccion}\nContraseña de la e.firma guardada", show="●", parent=self)
+                f"{p.rfc} · {p.mes} · {p.direccion}\n{nota}Contraseña de la e.firma guardada", show="●", parent=self)
             if not clave:
                 return
             secreto.append(clave)
@@ -162,9 +171,18 @@ class DescargaConciliacion(ctk.CTkToplevel):
             return
         self.destroy()
 
+        def trabajo():
+            if seguimiento:
+                revisiones.extend(metadatos.iniciar(cfg, [p], accion, secreto))
+                return revisiones[0].mensaje
+            return procesar(cfg, p, accion, secreto)
+
         def recibir(mensaje):
             if app.cliente_actual != p.cliente:
                 return
+            monitor = getattr(app, "seguimiento_metadatos", None)
+            if revisiones and monitor:
+                monitor.recibir(revisiones, avisar=False)
             app.actualizar_cotejo()
             if getattr(app, "_pantalla_actual", None) is self.panel:
                 self.panel.al_mostrar()
@@ -173,5 +191,5 @@ class DescargaConciliacion(ctk.CTkToplevel):
                 vista.periodo_inicial = p
                 app.navegar("cotejo")
 
-        if not app.ejecutar(lambda: procesar(cfg, p, accion, secreto), recibir, "Conciliación mensual del SAT…"):
+        if not app.ejecutar(trabajo, recibir, "Conciliación mensual del SAT…"):
             secreto.clear()

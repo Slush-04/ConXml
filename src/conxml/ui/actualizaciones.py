@@ -7,7 +7,7 @@ from tkinter import messagebox
 
 import customtkinter as ctk
 
-from conxml import __version__
+from conxml.ui.iconos import iconos_actualizacion
 from conxml.config import Config
 from conxml.respaldos import respaldo_automatico
 from conxml.updates import Updater, UpdateError
@@ -29,25 +29,55 @@ class Actualizaciones:
         self.progress_window = None
         self.progress_bar = None
         self.progress_label = None
-        self.button = ctk.CTkButton(app._marco_bd, text='↻ Versión', width=112, height=28,
-                                   fg_color=th.SIDEBAR_HOVER, hover_color=th.SIDEBAR_ACTIVO, text_color=th.SIDEBAR_TEXTO_ACTIVO,
-                                   command=self.click)
-        self.button.pack(fill='x', pady=(0, 8), before=app._lbl_version)
-        self.tooltip = ctk.CTkLabel(app, text='Buscar actualización', fg_color=th.FONDO_ENTRADA)
+        self.animacion = None
+        self.cuadros = iconos_actualizacion(app, th.PRIMARIO)
+        self.button = ctk.CTkButton(
+            app._panel_lateral, text='', image=self.cuadros[2], width=40, height=38,
+            fg_color=th.PRIMARIO_FONDO, hover_color=th.SIDEBAR_ACTIVO,
+            text_color=th.PRIMARIO_TEXTO, border_spacing=3, command=self.click)
+        self.tooltip = ctk.CTkLabel(app, text='', fg_color=th.FONDO_ENTRADA)
         self.button.bind('<Enter>', self._show_tip)
         self.button.bind('<Leave>', lambda _: self.tooltip.place_forget())
         tk.Misc.bind(self.app, '<Destroy>', self._destroy, add='+')
         self.poll = app.after(100, self._poll)
         self.timer = app.after(2000, self.check)
 
+    def actualizar_boton(self):
+        self.tooltip.place_forget()
+        if not self.release:
+            self.button.pack_forget()
+            self._detener_animacion()
+            return
+        expandida = self.app.sidebar_visible
+        self.button.configure(text='Actualizar' if expandida else '')
+        self.button.pack(side='bottom', fill='x', padx=10 if expandida else 9, pady=10,
+                         before=self.app._zona_nav._parent_frame)
+        if self.animacion is None and self.progress_window is None:
+            self._animar()
+
+    def _animar(self, paso=0):
+        secuencia = (2, 1, 0, 0, 1, 2, 3, 4, 4, 3, 2)
+        self.button.configure(image=self.cuadros[secuencia[paso]])
+        siguiente = (paso + 1) % len(secuencia)
+        self.animacion = self.app.after(55 if siguiente else 4200, self._animar, siguiente)
+
+    def _detener_animacion(self):
+        if self.animacion is not None:
+            self.app.after_cancel(self.animacion)
+            self.animacion = None
+            self.button.configure(image=self.cuadros[2])
+
     def _show_tip(self, _):
-        self.tooltip.configure(text=f'Descargar ConXml {self.release.version}' if self.release else f'ConXml {__version__}: buscar actualización')
+        if not self.release:
+            return
+        self.tooltip.configure(text=f'Descargar ConXml {self.release.version}')
         self.tooltip.place(x=self.app.ancho_sidebar + 8, rely=1, y=-16, anchor='sw')
+        self.tooltip.lift()
 
     def _destroy(self, event):
         if event.widget is self.app:
             self.closed = True
-            for timer in (self.poll, self.timer):
+            for timer in (self.poll, self.timer, self.animacion):
                 if timer:
                     self.app.after_cancel(timer)
 
@@ -77,7 +107,7 @@ class Actualizaciones:
                     messagebox.showinfo('Actualizaciones', error, parent=self.app)
             else:
                 self.release = release
-                self.button.configure(text='↓ Actualizar' if release else '↻ Versión')
+                self.actualizar_boton()
                 if release:
                     self.app.registro(f'ConXml {release.version} disponible. Pulsa Actualizar en el menú lateral para descargar.')
                 elif manual:
@@ -91,7 +121,6 @@ class Actualizaciones:
 
     def click(self):
         if not self.release:
-            self.check(manual=True)
             return
         release = self.release
         notes = getattr(release, 'notes', '')
@@ -108,6 +137,8 @@ class Actualizaciones:
     def _mostrar_progreso(self, titulo, texto, *, indeterminado=False):
         self._cerrar_progreso()
         try:
+            self._detener_animacion()
+            self.tooltip.place_forget()
             self.button.configure(state='disabled')
             ventana = ctk.CTkToplevel(self.app)
             ventana.title(titulo)
@@ -135,6 +166,8 @@ class Actualizaciones:
         self.progress_window = self.progress_bar = self.progress_label = None
         try:
             self.button.configure(state='normal')
+            if ventana is not None and self.release and self.animacion is None:
+                self._animar()
         except Exception:
             pass
         if ventana is not None:

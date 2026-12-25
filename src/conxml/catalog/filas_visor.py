@@ -1,5 +1,11 @@
 """Formato de una fila del visor, independiente de Tk y de su paginación."""
+from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
+
+from conxml.cfdi.parser import CFDIParseError, NSMAP, _dec, _fecha, _leer_raiz
+from conxml.cfdi.pagos import PAGOS_NS
+from conxml.catalog.columnas_visor import TABLAS, PARTES, IMPUESTOS, DESGLOSE_PAGO
 from conxml.cfdi import parse_comprobante, parse_nomina
 from conxml.cfdi.catalogos import FORMA_PAGO, REGIMEN_FISCAL, TIPO_COMPROBANTE, USO_CFDI, describir
 from conxml.export.listado import (COMPLEMENTOS_IGNORADOS, _base_por_factor, _importes,
@@ -48,6 +54,7 @@ COLUMNAS = {
         'total_retenciones',
         'total',
         'moneda',
+        'impuestos_locales',
         'iva_exento',
         'iva_cero',
         'iva_8',
@@ -60,168 +67,30 @@ COLUMNAS = {
         'ret_iva_8',
         'ret_iva_6',
         'ret_iva_16',
-        'no_cert_sat',
-        'no_cert_emisor',
         'cotejo',
-        'ruta',
     ),
-    'nomina': (
-        'cliente',
-        'estatus',
-        'es_cancelable',
-        'estatus_cancelacion',
-        'uuid',
-        'serie',
-        'folio',
-        'fecha_timbrado',
-        'fecha',
-        'emisor_rfc',
-        'emisor_nombre',
-        'registro_patronal',
-        'receptor_rfc',
-        'receptor_nombre',
-        'curp',
-        'num_empleado',
-        'puesto',
-        'tipo_nomina',
-        'fecha_pago',
-        'fecha_inicial_pago',
-        'fecha_final_pago',
-        'num_dias_pagados',
-        'periodicidad_pago',
-        'total_percepciones',
-        'total_deducciones',
-        'total_otros_pagos',
-        'subtotal',
-        'descuento',
-        'total',
-        'moneda',
-        'ruta',
-    ),
-    'conciliacion': (
-        'cliente',
-        'uuid_rep',
-        'serie_rep',
-        'folio_rep',
-        'fecha_rep',
-        'estatus_rep',
-        'fecha_pago',
-        'forma_pago',
-        'moneda_pago',
-        'monto',
-        'num_operacion',
-        'cta_origen',
-        'cta_destino',
-        'rfc_cta_origen',
-        'uuid_doc',
-        'serie',
-        'folio',
-        'moneda_dr',
-        'parcialidad',
-        'saldo_ant',
-        'pagado',
-        'saldo_insoluto',
-        'estatus_factura',
-        'estatus_consultado',
-        'es_cancelable_rep',
-        'estatus_cancelacion_rep',
-        'fecha_timbrado_rep',
-        'tipo_comprobante_rep',
-        'ruta_rep',
-        'es_cancelable',
-        'estatus_cancelacion',
-        'fecha_timbrado',
-        'tipo_comprobante',
-        'total_factura',
-        'ruta',
-    ),
-    'doctos': (
-        'cliente',
-        'estatus_factura',
-        'no_cert_emisor',
-        'no_cert_sat',
-        'fecha_emision',
-        'fecha_timbrado',
-        'anio',
-        'mes',
-        'dia',
-        'serie',
-        'folio',
-        'uuid_doc',
-        'rfc_emisor',
-        'nombre_emisor',
-        'regimen_fiscal',
-        'fecha_pago',
-        'forma_pago',
-        'monto',
-        'parcialidad',
-        'saldo_ant',
-        'pagado',
-        'saldo_insoluto',
-        'uuid_rep',
-        'serie_rep',
-        'folio_rep',
-        'ruta',
-    ),
-    'facturas_ppd': (
-        'cliente',
-        'estatus',
-        'es_cancelable',
-        'estatus_cancelacion',
-        'uuid',
-        'serie',
-        'folio',
-        'fecha',
-        'fecha_timbrado',
-        'emisor_rfc',
-        'emisor_nombre',
-        'receptor_rfc',
-        'receptor_nombre',
-        'moneda',
-        'total',
-        'pagado',
-        'saldo_pendiente',
-        'estado_cobranza',
-        'ruta',
-    ),
-    'facturas_p': (
-        'cliente',
-        'estatus',
-        'es_cancelable',
-        'estatus_cancelacion',
-        'uuid',
-        'serie',
-        'folio',
-        'fecha',
-        'fecha_timbrado',
-        'emisor_rfc',
-        'emisor_nombre',
-        'receptor_rfc',
-        'receptor_nombre',
-        'moneda',
-        'total',
-        'num_pagos',
-        'monto_pagos',
-        'ruta',
-    ),
-    'pagos': (
-        'cliente',
-        'uuid_rep',
-        'serie_rep',
-        'folio_rep',
-        'estatus_rep',
-        'fecha_pago',
-        'forma_pago',
-        'moneda',
-        'monto',
-        'num_operacion',
-        'cta_origen',
-        'cta_destino',
-        'rfc_cta_origen',
-        'num_doctos',
-    ),
+    **{vista: tuple(c[0] for c in columnas) for vista, columnas in TABLAS.items()},
 }
 
+
+def _fila(vista, datos):
+    return tuple(datos[clave] for clave in COLUMNAS[vista])
+
+
+def _impuestos_locales(fila):
+    """Efecto neto del complemento local en el total del comprobante."""
+    try:
+        raiz = _leer_raiz(Path(fila['ruta']))
+    except (CFDIParseError, OSError):
+        return None
+    nodo = raiz.find('cfdi:Complemento/{http://www.sat.gob.mx/implocal}ImpuestosLocales', NSMAP)
+    if nodo is None:
+        return None
+    traslados = _dec(nodo.get('TotaldeTraslados', '0'))
+    retenciones = _dec(nodo.get('TotaldeRetenciones', '0'))
+    if traslados is None or retenciones is None:
+        return None
+    return float(traslados - retenciones)
 
 
 def cfdi40(fila):
@@ -261,6 +130,7 @@ def cfdi40(fila):
         _suma_importes(retenciones),
         _numero(fila['total']),
         fila['moneda'] or '',
+        _impuestos_locales(fila) if 'ImpuestosLocales' in complementos else None,
         _base_por_factor(traslados, 'Exento'),
         _base_por_factor(traslados, 'Tasa') if any((t.get('tasa_o_cuota') == '0' for t in traslados if t.get('impuesto') == '002' and t.get('tipo_factor') == 'Tasa')) else '',
         _traslado_por_tasa(traslados, '0.08'),
@@ -273,212 +143,222 @@ def cfdi40(fila):
         _retencion_por_tasa(retenciones, '002', '0.08'),
         _retencion_por_tasa(retenciones, '002', '0.06'),
         _retencion_por_tasa(retenciones, '002', '0.16'),
-        fila['no_certificado_sat'] or '',
-        fila['no_certificado_emisor'] or '',
         fila['cotejo'] if 'cotejo' in fila.keys() else 'Sin revisar',
-        fila['ruta'],
     )
+
+
+def _base(fila):
+    datos = {k: v if v is not None else '' for k, v in fila.items()}
+    datos['estatus'] = fila['estatus'] or 'Sin validar'
+    datos['emisor_regimen'] = describir(REGIMEN_FISCAL, fila['emisor_regimen_fiscal'])
+    datos['regimen_fiscal_receptor'] = describir(REGIMEN_FISCAL, fila['regimen_fiscal_receptor'])
+    datos['uso_cfdi'] = describir(USO_CFDI, fila['uso_cfdi'])
+    datos['complementos'] = ', '.join(c for c in datos['complementos'].split(', ')
+                                     if c and c not in COMPLEMENTOS_IGNORADOS)
+    for clave in ('fecha', 'fecha_timbrado'):
+        datos[clave] = _breve(fila[clave])
+    for clave in ('subtotal', 'descuento', 'total', 'tipo_cambio'):
+        datos[clave] = _numero(fila[clave])
+    return datos
 
 
 def nomina(fila):
-    path_xml = Path(fila['ruta'])
+    ruta = Path(fila['ruta'])
     nom = None
-    if path_xml.is_file():
+    if ruta.is_file():
         try:
-            comp = parse_comprobante(path_xml)
-            nom = parse_nomina(comp)
-        except Exception:
+            nom = parse_nomina(parse_comprobante(ruta))
+        except (OSError, CFDIParseError, ValueError):
             pass
-    reg_patronal = nom.registro_patronal if nom else ''
-    curp = nom.curp if nom else ''
-    num_emp = nom.num_empleado if nom else ''
-    puesto = nom.puesto if nom else ''
-    tipo_nom = nom.tipo_nomina if nom else ''
-    f_pago = nom.fecha_pago.strftime('%Y-%m-%d') if nom and nom.fecha_pago else ''
-    f_ini = nom.fecha_inicial_pago.strftime('%Y-%m-%d') if nom and nom.fecha_inicial_pago else ''
-    f_fin = nom.fecha_final_pago.strftime('%Y-%m-%d') if nom and nom.fecha_final_pago else ''
-    dias_pag = float(nom.num_dias_pagados) if nom and nom.num_dias_pagados else ''
-    period = nom.periodicidad_pago if nom else ''
-    t_per = float(nom.total_percepciones) if nom and nom.total_percepciones else ''
-    t_ded = float(nom.total_deducciones) if nom and nom.total_deducciones else ''
-    t_otr = float(nom.total_otros_pagos) if nom and nom.total_otros_pagos else ''
-    return (
-        fila['cliente'],
-        fila['estatus'] or 'Sin validar',
-        fila['es_cancelable'] or '',
-        fila['estatus_cancelacion'] or '',
-        fila['uuid'],
-        fila['serie'] or '',
-        fila['folio'] or '',
-        _breve(fila['fecha_timbrado']),
-        _breve(fila['fecha']),
-        fila['emisor_rfc'] or '',
-        fila['emisor_nombre'] or '',
-        reg_patronal,
-        fila['receptor_rfc'] or '',
-        fila['receptor_nombre'] or '',
-        curp,
-        num_emp,
-        puesto,
-        tipo_nom,
-        f_pago,
-        f_ini,
-        f_fin,
-        dias_pag,
-        period,
-        t_per,
-        t_ded,
-        t_otr,
-        _numero(fila['subtotal']),
-        _numero(fila['descuento']),
-        _numero(fila['total']),
-        fila['moneda'] or '',
-        fila['ruta'],
+    datos = dict.fromkeys(COLUMNAS['nomina'], '')
+    datos.update(_base(fila))
+    if nom:
+        for clave in COLUMNAS['nomina']:
+            valor = getattr(nom, clave, None)
+            if isinstance(valor, datetime):
+                datos[clave] = valor.date().isoformat() if valor != datetime.min else ''
+            elif valor is not None:
+                datos[clave] = float(valor) if isinstance(valor, Decimal) else valor
+        if nom.deducciones:
+            grupos = {'002': 'isr_ret', '001': 'seguridad_social'}
+            importes = dict.fromkeys([*grupos.values(), 'otras_deducciones'], Decimal(0))
+            for d in nom.deducciones:
+                if d.importe is not None:
+                    importes[grupos.get(d.tipo_deduccion, 'otras_deducciones')] += d.importe
+            datos.update({k: float(v) for k, v in importes.items()})
+        if nom.total_percepciones is not None or nom.total_otros_pagos is not None:
+            subtotal = (nom.total_percepciones or 0) + (nom.total_otros_pagos or 0)
+            datos['subtotal_nomina'] = float(subtotal)
+            if nom.total_otros_pagos is not None:
+                datos['otros_sin_subsidio'] = float(nom.total_otros_pagos - (nom.subsidio_pagado or 0))
+            neto = subtotal - (nom.total_deducciones or 0)
+            datos['neto'] = float(neto)
+            if datos['total'] is not None:
+                datos['diferencia'] = float(neto - Decimal(fila['total']))
+    return _fila('nomina', datos)
+
+
+def pesos(monto, moneda, cambio):
+    factor = Decimal(1) if moneda == 'MXN' else _dec(cambio)
+    if monto not in (None, '') and factor and factor.is_finite() and factor > 0:
+        return str(Decimal(monto) * factor)
+
+
+def _desglosar(traslados, retenciones, monto):
+    """Agrupa bases por tasa y reconstruye el importe previo a impuestos sin sumar bases superpuestas."""
+    datos = {k: None for k, *_ in IMPUESTOS + DESGLOSE_PAGO}
+    datos.update(base_iva_dr=None, iva_dr=None)
+    def agregar(k, valor):
+        if k and valor is not None:
+            datos[k] = (datos[k] or Decimal(0)) + valor
+
+    for t in traslados:
+        importe = _dec(t.get('importe'))
+        agregar('total_traslados', importe)
+        if t['impuesto'] == '003':
+            agregar('ieps_tras', importe)
+        if t['impuesto'] != '002':
+            continue
+        base = _dec(t.get('base'))
+        agregar('base_iva_dr', base)
+        agregar('iva_dr', importe)
+        tasa = _dec(t.get('tasa_o_cuota'))
+        if t.get('tipo_factor') == 'Exento':
+            agregar('iva_exento', base)
+        elif tasa == 0:
+            agregar('iva_cero', base)
+        elif tasa in (Decimal('0.08'), Decimal('0.16')):
+            sufijo = str(int(tasa * 100))
+            agregar('base_' + sufijo, base)
+            agregar('iva_' + sufijo, importe)
+    for r in retenciones:
+        importe = _dec(r.get('importe'))
+        agregar('total_retenciones', importe)
+        agregar({'001': 'isr_ret', '002': 'iva_ret', '003': 'ieps_ret'}.get(r['impuesto']), importe)
+    if monto is not None and (traslados or retenciones):
+        datos['antes_impuestos'] = monto - (datos['total_traslados'] or 0) + (datos['total_retenciones'] or 0)
+    return datos
+
+
+def _impuestos_xml(nodo, sufijo, monto):
+    def leer(tag):
+        return [dict(impuesto=n.get('Impuesto'+sufijo), importe=n.get('Importe'+sufijo),
+                     base=n.get('Base'+sufijo), tipo_factor=n.get('TipoFactor'+sufijo),
+                     tasa_o_cuota=n.get('TasaOCuota'+sufijo))
+                for n in nodo.iter(f'{{{PAGOS_NS}}}{tag}{sufijo}')]
+    return _desglosar(leer('Traslado'), leer('Retencion'), monto)
+
+
+def _valores_fiscales(info):
+    return {k: _numero(info.get(k)) for k, *_ in IMPUESTOS + DESGLOSE_PAGO}
+
+
+def detalle_rep(ruta, uuid):
+    """Recupera atributos no almacenados en el catálogo, incluso en importaciones anteriores."""
+    detalles = {}
+    try:
+        raiz = _leer_raiz(Path(ruta))
+    except (OSError, CFDIParseError):
+        return detalles
+    timbre = raiz.find('cfdi:Complemento/tfd:TimbreFiscalDigital', NSMAP)
+    if timbre is None or timbre.get('UUID', '').upper() != uuid.upper():
+        return detalles
+    for p in raiz.iter(f'{{{PAGOS_NS}}}Pago'):
+        fecha = _fecha(p.get('FechaPago'))
+        if not fecha:
+            continue
+        clave = (fecha.isoformat(), p.get('MonedaP'), _dec(p.get('Monto')), p.get('FormaDePagoP'), p.get('NumOperacion') or '')
+        impuestos = _impuestos_xml(p, 'P', clave[2])
+        impuestos['cambio'] = Decimal(1) if clave[1] == 'MXN' else _dec(p.get('TipoCambioP'))
+        detalles[clave] = impuestos if detalles.get(clave, impuestos) == impuestos else {}
+        for d in p.iter(f'{{{PAGOS_NS}}}DoctoRelacionado'):
+            dr = clave + (d.get('IdDocumento'), _dec(d.get('NumParcialidad')), _dec(d.get('ImpPagado')))
+            info = _impuestos_xml(d, 'DR', dr[-1])
+            info.update(objeto_imp_dr=d.get('ObjetoImpDR', ''), equivalencia_dr=_dec(d.get('EquivalenciaDR')))
+            detalles[dr] = info if detalles.get(dr, info) == info else {}
+    return detalles
+
+
+def _clave_pago(p):
+    return (p['fecha_pago'], p['moneda'], _dec(p['monto']), p['forma_pago'], p['num_operacion'] or '')
+
+
+def _pago(rep, p):
+    return dict(_base(rep), uuid_rep=rep['uuid'], serie_rep=rep['serie'] or '', folio_rep=rep['folio'] or '',
+                fecha_rep=_breve(rep['fecha']), estatus_rep=rep['estatus'] or 'Sin validar',
+                fecha_pago=_breve(p['fecha_pago']), forma_pago=describir(FORMA_PAGO, p['forma_pago']),
+                moneda=p['moneda'], moneda_pago=p['moneda'], tipo_cambio=_numero(p['tipo_cambio']))
+
+
+def pagos(rep, pago, extra, detalle):
+    datos = _pago(rep, pago)
+    datos.update(_valores_fiscales(detalle.get(_clave_pago(pago), {})))
+    datos.update(extra, monto=_numero(pago['monto']),
+                 monto_mxn=_numero(pesos(pago['monto'], pago['moneda'], pago['tipo_cambio'])))
+    return _fila('pagos', datos)
+
+
+def _documento(vista, rep, pago, doc, factura, detalle):
+    datos = _pago(rep, pago)
+    f = _base(factura) if factura else {}
+    fecha = f.get('fecha', '')
+    clave = _clave_pago(pago) + (doc['uuid_doc'], doc['num_parcialidad'], _dec(doc['imp_pagado']))
+    info = detalle.get(clave, {})
+    datos.update(_valores_fiscales(info))
+    equivalencia = info.get('equivalencia_dr')
+    anterior, aplicado, saldo = (_dec(doc[k]) for k in ('imp_saldo_ant', 'imp_pagado', 'imp_saldo_insoluto'))
+    diferencia = anterior - aplicado - saldo if None not in (anterior, aplicado, saldo) else None
+    factor = Decimal(1) if pago['moneda'] == doc['moneda'] else equivalencia
+    mxn = None
+    if aplicado is not None and factor and factor.is_finite() and factor > 0:
+        mxn = pesos(aplicado / factor, pago['moneda'], pago['tipo_cambio'])
+    datos.update(
+        uuid_doc=doc['uuid_doc'], serie=doc['serie'] or f.get('serie', ''), folio=doc['folio'] or f.get('folio', ''),
+        parcialidad=doc['num_parcialidad'], moneda_dr=doc['moneda'], saldo_ant=_numero(anterior),
+        pagado=_numero(aplicado), saldo_insoluto=_numero(saldo), diferencia=_numero(diferencia),
+        aplicado_mxn=_numero(mxn), equivalencia_dr=_numero(equivalencia), objeto_imp_dr=info.get('objeto_imp_dr', ''),
+        base_iva_dr=_numero(info.get('base_iva_dr')), iva_dr=_numero(info.get('iva_dr')),
+        estatus_factura=f.get('estatus', 'Sin validar'), fecha_emision=fecha,
+        metodo_pago=f.get('metodo_pago', ''), total_factura=f.get('total'),
     )
+    if vista == 'doctos' and f:
+        for campo, *_ in PARTES:
+            datos[campo] = f[campo]
+    return _fila(vista, datos)
 
 
-def conciliacion(rep, pago, doc, factura):
-    est_rep = rep['estatus'] if rep else 'Sin validar'
-    est_fact = factura['estatus'] if factura else 'Sin validar'
-    return (
-        rep['cliente'] if rep else '',
-        pago['comprobante_uuid'],
-        rep['serie'] if rep else '',
-        rep['folio'] if rep else '',
-        _breve(rep['fecha']) if rep else '',
-        est_rep,
-        _breve(pago['fecha_pago']),
-        describir(FORMA_PAGO, pago['forma_pago']),
-        pago['moneda'] or '',
-        _numero(pago['monto']),
-        pago['num_operacion'] or '',
-        pago['cta_ordenante'] or '',
-        pago['cta_beneficiario'] or '',
-        pago['rfc_emisor_cta_ord'] or '',
-        doc['uuid_doc'] or '',
-        doc['serie'] or '',
-        doc['folio'] or '',
-        doc['moneda'] or '',
-        doc['num_parcialidad'] or '',
-        _numero(doc['imp_saldo_ant']),
-        _numero(doc['imp_pagado']),
-        _numero(doc['imp_saldo_insoluto']),
-        est_fact,
-        est_fact,
-        rep['es_cancelable'] if rep else '',
-        rep['estatus_cancelacion'] if rep else '',
-        _breve(rep['fecha_timbrado']) if rep else '',
-        describir(TIPO_COMPROBANTE, rep['tipo_comprobante']) if rep else '',
-        rep['ruta'] if rep else '',
-        factura['es_cancelable'] if factura else '',
-        factura['estatus_cancelacion'] if factura else '',
-        _breve(factura['fecha_timbrado']) if factura else '',
-        describir(TIPO_COMPROBANTE, factura['tipo_comprobante']) if factura else '',
-        _numero(factura['total']) if factura else '',
-        factura['ruta'] if factura else '',
-    )
+def conciliacion(rep, pago, doc, factura, detalle):
+    return _documento('conciliacion', rep, pago, doc, factura, detalle)
 
 
-def doctos(rep, pago, doc, factura):
-    fecha = factura['fecha'] or '' if factura else ''
-    return (
-        pago['cliente'],
-        (factura['estatus'] if factura else '') or 'Sin validar',
-        factura['no_certificado_emisor'] if factura else '',
-        factura['no_certificado_sat'] if factura else '',
-        _breve(fecha),
-        _breve(factura['fecha_timbrado']) if factura else '',
-        fecha[:4],
-        fecha[5:7],
-        fecha[8:10],
-        doc['serie'] or (factura['serie'] if factura else '') or '',
-        doc['folio'] or (factura['folio'] if factura else '') or '',
-        doc['uuid_doc'],
-        factura['emisor_rfc'] if factura else '',
-        factura['emisor_nombre'] if factura else '',
-        describir(REGIMEN_FISCAL, factura['emisor_regimen_fiscal']) if factura else '',
-        _breve(pago['fecha_pago']),
-        describir(FORMA_PAGO, pago['forma_pago']),
-        _numero(pago['monto']),
-        doc['num_parcialidad'] or '',
-        _numero(doc['imp_saldo_ant']),
-        _numero(doc['imp_pagado']),
-        _numero(doc['imp_saldo_insoluto']),
-        pago['comprobante_uuid'],
-        rep['serie'] if rep else '',
-        rep['folio'] if rep else '',
-        factura['ruta'] if factura else '',
-    )
+def doctos(rep, pago, doc, factura, detalle):
+    return _documento('doctos', rep, pago, doc, factura, detalle)
 
 
 def facturas_ppd(f, extra):
-    total = _numero(f['total']) or 0.0
-    pagado = extra['pagado'] or 0.0
-    estado = 'No pagada' if not extra['num_doctos'] else 'Totalmente pagada' if (extra['saldo_ultimo'] or 0.0) <= 0.01 else 'Parcialmente pagada'
-    return (
-        f['cliente'],
-        f['estatus'] or 'Sin validar',
-        f['es_cancelable'] or '',
-        f['estatus_cancelacion'] or '',
-        f['uuid'],
-        f['serie'] or '',
-        f['folio'] or '',
-        _breve(f['fecha']),
-        _breve(f['fecha_timbrado']),
-        f['emisor_rfc'] or '',
-        f['emisor_nombre'] or '',
-        f['receptor_rfc'] or '',
-        f['receptor_nombre'] or '',
-        f['moneda'] or '',
-        total,
-        pagado,
-        total - pagado,
-        estado,
-        f['ruta'],
-    )
+    datos = _base(f)
+    datos.update(extra)
+    info = _desglosar(_importes(f['traslados_json']), _importes(f['retenciones_json']), None)
+    datos.update(_valores_fiscales(info))
+    datos['saldo_pendiente'] = (datos['total'] or 0) - datos['pagado']
+    datos['estado_cobranza'] = ('No pagada' if not extra['num_doctos'] else
+                               'Totalmente pagada' if (extra['saldo_ultimo'] or 0) <= 0.01 else 'Parcialmente pagada')
+    return _fila('facturas_ppd', datos)
 
 
-def facturas_p(f, extra):
-    n_pagos, monto = (extra['num_pagos'], extra['monto_pagos'] or 0.0)
-    return (
-        f['cliente'],
-        f['estatus'] or 'Sin validar',
-        f['es_cancelable'] or '',
-        f['estatus_cancelacion'] or '',
-        f['uuid'],
-        f['serie'] or '',
-        f['folio'] or '',
-        _breve(f['fecha']),
-        _breve(f['fecha_timbrado']),
-        f['emisor_rfc'] or '',
-        f['emisor_nombre'] or '',
-        f['receptor_rfc'] or '',
-        f['receptor_nombre'] or '',
-        f['moneda'] or '',
-        _numero(f['total']),
-        n_pagos,
-        monto,
-        f['ruta'],
-    )
-
-
-def pagos(rep, pago, extra):
-    return (
-        rep['cliente'] if rep else pago['cliente'],
-        pago['comprobante_uuid'],
-        rep['serie'] if rep else '',
-        rep['folio'] if rep else '',
-        rep['estatus'] if rep else 'Sin validar',
-        _breve(pago['fecha_pago']),
-        describir(FORMA_PAGO, pago['forma_pago']),
-        pago['moneda'] or '',
-        _numero(pago['monto']),
-        pago['num_operacion'] or '',
-        pago['cta_ordenante'] or '',
-        pago['cta_beneficiario'] or '',
-        pago['rfc_emisor_cta_ord'] or '',
-        extra['num_doctos'],
-    )
+def facturas_p(f, extra, detalle):
+    # Usar únicamente los pagos incluidos por el periodo y la selección del visor.
+    fechas = (extra['fechas_pago'] or '').split(',')
+    pagos_rep = [v for k, v in detalle.items() if len(k) == 5 and k[0] in fechas]
+    totales = {}
+    if len(pagos_rep) == extra['num_pagos'] and all(p.get('cambio') and p['cambio'] > 0 for p in pagos_rep):
+        for clave, *_ in IMPUESTOS + DESGLOSE_PAGO:
+            importes = [p[clave] * p['cambio'] for p in pagos_rep if p[clave] is not None]
+            if importes and (clave != 'antes_impuestos' or len(importes) == len(pagos_rep)):
+                totales[clave] = sum(importes)
+    datos = dict(_base(f), num_pagos=extra['num_pagos'], monto_pagos=_numero(extra['monto_pagos']))
+    datos.update(_valores_fiscales(totales))
+    return _fila('facturas_p', datos)
 
 
 # Expresiones directas para ordenar sin formatear todas las filas en Python.
@@ -514,32 +394,18 @@ EXPRESIONES = {
         'descuento': "CAST(NULLIF(c.descuento,'') AS REAL)",
         'total': "CAST(NULLIF(c.total,'') AS REAL)",
         'moneda': "COALESCE(NULLIF(c.moneda,''),'')",
-        'no_cert_sat': "COALESCE(NULLIF(c.no_certificado_sat,''),'')",
-        'no_cert_emisor': "COALESCE(NULLIF(c.no_certificado_emisor,''),'')",
-        'ruta': 'c.ruta',
     },
     'nomina': {
-        'cliente': 'c.cliente',
         'estatus': "COALESCE(NULLIF(c.estatus,''),'Sin validar')",
-        'es_cancelable': "COALESCE(NULLIF(c.es_cancelable,''),'')",
-        'estatus_cancelacion': "COALESCE(NULLIF(c.estatus_cancelacion,''),'')",
         'uuid': 'c.uuid',
-        'serie': "COALESCE(NULLIF(c.serie,''),'')",
-        'folio': "COALESCE(NULLIF(c.folio,''),'')",
-        'fecha_timbrado': "substr(COALESCE(c.fecha_timbrado,''),1,16)",
         'fecha': "substr(COALESCE(c.fecha,''),1,16)",
         'emisor_rfc': "COALESCE(NULLIF(c.emisor_rfc,''),'')",
         'emisor_nombre': "COALESCE(NULLIF(c.emisor_nombre,''),'')",
         'receptor_rfc': "COALESCE(NULLIF(c.receptor_rfc,''),'')",
         'receptor_nombre': "COALESCE(NULLIF(c.receptor_nombre,''),'')",
-        'subtotal': "CAST(NULLIF(c.subtotal,'') AS REAL)",
-        'descuento': "CAST(NULLIF(c.descuento,'') AS REAL)",
         'total': "CAST(NULLIF(c.total,'') AS REAL)",
-        'moneda': "COALESCE(NULLIF(c.moneda,''),'')",
-        'ruta': 'c.ruta',
     },
     'conciliacion': {
-        'cliente': 'c.cliente',
         'uuid_rep': 'p.comprobante_uuid',
         'serie_rep': 'c.serie',
         'folio_rep': 'c.folio',
@@ -547,65 +413,36 @@ EXPRESIONES = {
         'fecha_pago': "substr(COALESCE(p.fecha_pago,''),1,16)",
         'forma_pago': "cx_describir('FORMA_PAGO',p.forma_pago)",
         'moneda_pago': "COALESCE(NULLIF(p.moneda,''),'')",
-        'monto': "CAST(NULLIF(p.monto,'') AS REAL)",
-        'num_operacion': "COALESCE(NULLIF(p.num_operacion,''),'')",
-        'cta_origen': "COALESCE(NULLIF(p.cta_ordenante,''),'')",
-        'cta_destino': "COALESCE(NULLIF(p.cta_beneficiario,''),'')",
-        'rfc_cta_origen': "COALESCE(NULLIF(p.rfc_emisor_cta_ord,''),'')",
         'uuid_doc': "COALESCE(NULLIF(d.uuid_doc,''),'')",
-        'serie': "COALESCE(NULLIF(d.serie,''),'')",
-        'folio': "COALESCE(NULLIF(d.folio,''),'')",
+        'serie': "COALESCE(NULLIF(d.serie,''),f.serie,'')",
+        'folio': "COALESCE(NULLIF(d.folio,''),f.folio,'')",
         'moneda_dr': "COALESCE(NULLIF(d.moneda,''),'')",
         'parcialidad': "COALESCE(NULLIF(d.num_parcialidad,''),'')",
         'saldo_ant': "CAST(NULLIF(d.imp_saldo_ant,'') AS REAL)",
         'pagado': "CAST(NULLIF(d.imp_pagado,'') AS REAL)",
         'saldo_insoluto': "CAST(NULLIF(d.imp_saldo_insoluto,'') AS REAL)",
-        'es_cancelable_rep': 'c.es_cancelable',
-        'estatus_cancelacion_rep': 'c.estatus_cancelacion',
-        'fecha_timbrado_rep': "substr(COALESCE(c.fecha_timbrado,''),1,16)",
-        'tipo_comprobante_rep': "cx_describir('TIPO_COMPROBANTE',c.tipo_comprobante)",
-        'ruta_rep': 'c.ruta',
-        'es_cancelable': "CASE WHEN f.uuid IS NOT NULL THEN f.es_cancelable ELSE '' END",
-        'estatus_cancelacion': "CASE WHEN f.uuid IS NOT NULL THEN f.estatus_cancelacion ELSE '' END",
-        'fecha_timbrado': "CASE WHEN f.uuid IS NOT NULL THEN substr(COALESCE(f.fecha_timbrado,''),1,16) ELSE '' END",
-        'tipo_comprobante': "CASE WHEN f.uuid IS NOT NULL THEN cx_describir('TIPO_COMPROBANTE',f.tipo_comprobante) ELSE '' END",
         'total_factura': "CASE WHEN f.uuid IS NOT NULL THEN CAST(NULLIF(f.total,'') AS REAL) ELSE '' END",
-        'ruta': "CASE WHEN f.uuid IS NOT NULL THEN f.ruta ELSE '' END",
     },
     'doctos': {
-        'cliente': 'c.cliente',
         'estatus_factura': "COALESCE(NULLIF(CASE WHEN f.uuid IS NOT NULL THEN f.estatus ELSE '' END,''),'Sin validar')",
-        'no_cert_emisor': "CASE WHEN f.uuid IS NOT NULL THEN f.no_certificado_emisor ELSE '' END",
-        'no_cert_sat': "CASE WHEN f.uuid IS NOT NULL THEN f.no_certificado_sat ELSE '' END",
-        'fecha_timbrado': "CASE WHEN f.uuid IS NOT NULL THEN substr(COALESCE(f.fecha_timbrado,''),1,16) ELSE '' END",
         'serie': "COALESCE(NULLIF(d.serie,''),NULLIF(CASE WHEN f.uuid IS NOT NULL THEN f.serie ELSE '' END,''),'')",
         'folio': "COALESCE(NULLIF(d.folio,''),NULLIF(CASE WHEN f.uuid IS NOT NULL THEN f.folio ELSE '' END,''),'')",
         'uuid_doc': 'd.uuid_doc',
-        'rfc_emisor': "CASE WHEN f.uuid IS NOT NULL THEN f.emisor_rfc ELSE '' END",
-        'nombre_emisor': "CASE WHEN f.uuid IS NOT NULL THEN f.emisor_nombre ELSE '' END",
-        'regimen_fiscal': "CASE WHEN f.uuid IS NOT NULL THEN cx_describir('REGIMEN_FISCAL',f.emisor_regimen_fiscal) ELSE '' END",
+        'rfc_emisor': "COALESCE(NULLIF(f.emisor_rfc,''),c.emisor_rfc)",
+        'nombre_emisor': "COALESCE(NULLIF(f.emisor_nombre,''),c.emisor_nombre)",
         'fecha_pago': "substr(COALESCE(p.fecha_pago,''),1,16)",
-        'forma_pago': "cx_describir('FORMA_PAGO',p.forma_pago)",
-        'monto': "CAST(NULLIF(p.monto,'') AS REAL)",
         'parcialidad': "COALESCE(NULLIF(d.num_parcialidad,''),'')",
         'saldo_ant': "CAST(NULLIF(d.imp_saldo_ant,'') AS REAL)",
         'pagado': "CAST(NULLIF(d.imp_pagado,'') AS REAL)",
         'saldo_insoluto': "CAST(NULLIF(d.imp_saldo_insoluto,'') AS REAL)",
         'uuid_rep': 'p.comprobante_uuid',
-        'serie_rep': 'c.serie',
-        'folio_rep': 'c.folio',
-        'ruta': "CASE WHEN f.uuid IS NOT NULL THEN f.ruta ELSE '' END",
     },
     'facturas_ppd': {
-        'cliente': 'c.cliente',
         'estatus': "COALESCE(NULLIF(c.estatus,''),'Sin validar')",
-        'es_cancelable': "COALESCE(NULLIF(c.es_cancelable,''),'')",
-        'estatus_cancelacion': "COALESCE(NULLIF(c.estatus_cancelacion,''),'')",
         'uuid': 'c.uuid',
         'serie': "COALESCE(NULLIF(c.serie,''),'')",
         'folio': "COALESCE(NULLIF(c.folio,''),'')",
         'fecha': "substr(COALESCE(c.fecha,''),1,16)",
-        'fecha_timbrado': "substr(COALESCE(c.fecha_timbrado,''),1,16)",
         'emisor_rfc': "COALESCE(NULLIF(c.emisor_rfc,''),'')",
         'emisor_nombre': "COALESCE(NULLIF(c.emisor_nombre,''),'')",
         'receptor_rfc': "COALESCE(NULLIF(c.receptor_rfc,''),'')",
@@ -614,30 +451,21 @@ EXPRESIONES = {
         'total': 'COALESCE(CAST(c.total AS REAL),0.0)',
         'pagado': '{pagado}',
         'saldo_pendiente': '(COALESCE(CAST(c.total AS REAL),0.0)-{pagado})',
-        'ruta': 'c.ruta',
     },
     'facturas_p': {
-        'cliente': 'c.cliente',
         'estatus': "COALESCE(NULLIF(c.estatus,''),'Sin validar')",
-        'es_cancelable': "COALESCE(NULLIF(c.es_cancelable,''),'')",
-        'estatus_cancelacion': "COALESCE(NULLIF(c.estatus_cancelacion,''),'')",
         'uuid': 'c.uuid',
         'serie': "COALESCE(NULLIF(c.serie,''),'')",
         'folio': "COALESCE(NULLIF(c.folio,''),'')",
         'fecha': "substr(COALESCE(c.fecha,''),1,16)",
-        'fecha_timbrado': "substr(COALESCE(c.fecha_timbrado,''),1,16)",
         'emisor_rfc': "COALESCE(NULLIF(c.emisor_rfc,''),'')",
         'emisor_nombre': "COALESCE(NULLIF(c.emisor_nombre,''),'')",
         'receptor_rfc': "COALESCE(NULLIF(c.receptor_rfc,''),'')",
         'receptor_nombre': "COALESCE(NULLIF(c.receptor_nombre,''),'')",
-        'moneda': "COALESCE(NULLIF(c.moneda,''),'')",
-        'total': "CAST(NULLIF(c.total,'') AS REAL)",
         'num_pagos': '{num_pagos}',
         'monto_pagos': '{monto_pagos}',
-        'ruta': 'c.ruta',
     },
     'pagos': {
-        'cliente': 'c.cliente',
         'uuid_rep': 'p.comprobante_uuid',
         'serie_rep': 'c.serie',
         'folio_rep': 'c.folio',
@@ -646,10 +474,6 @@ EXPRESIONES = {
         'forma_pago': "cx_describir('FORMA_PAGO',p.forma_pago)",
         'moneda': "COALESCE(NULLIF(p.moneda,''),'')",
         'monto': "CAST(NULLIF(p.monto,'') AS REAL)",
-        'num_operacion': "COALESCE(NULLIF(p.num_operacion,''),'')",
-        'cta_origen': "COALESCE(NULLIF(p.cta_ordenante,''),'')",
-        'cta_destino': "COALESCE(NULLIF(p.cta_beneficiario,''),'')",
-        'rfc_cta_origen': "COALESCE(NULLIF(p.rfc_emisor_cta_ord,''),'')",
         'num_doctos': '{num_doctos}',
     },
 }

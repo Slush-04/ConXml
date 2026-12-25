@@ -163,10 +163,11 @@ def test_refresco_conserva_seleccion_por_uuid(visor):
     assert p._tabla._pagina == 1
     assert p._tabla.selection() == (fila,)
     assert p._uuids_visibles(seleccion=True) == {fila}
-    p._tabla.sheet.select_cell(3, 5)
+    columna_uuid = p._tabla['displaycolumns'].index('uuid')
+    p._tabla.sheet.select_cell(3, columna_uuid)
     p._cargar_tabla()
     esperar(root, lambda: not p._tabla_trabajos)
-    assert p._tabla.sheet.get_selected_cells() == {(3, 5)}
+    assert p._tabla.sheet.get_selected_cells() == {(3, columna_uuid)}
     p._tabla.sheet.copy()
     assert p._tabla.clipboard_get().strip() == fila
 
@@ -192,9 +193,9 @@ def test_cambiar_vista_de_pagos_descarta_orden_de_columna_inexistente(visor):
     pagos.al_mostrar()
     pagos._cambiar_vista('Facturas P')
     esperar(root, lambda: not pagos._tabla_trabajos)
-    pagos._ordenar_columna('total')
+    pagos._ordenar_columna('monto_pagos')
     esperar(root, lambda: not pagos._tabla_trabajos)
-    assert pagos._orden_columna == 'total'
+    assert pagos._orden_columna == 'monto_pagos'
     pagos._cambiar_vista('Pagos')
     esperar(root, lambda: not pagos._tabla_trabajos)
     assert pagos._orden_columna is None
@@ -258,7 +259,8 @@ def test_reutiliza_medidas_de_texto_y_respeta_contenido_nuevo(visor, monkeypatch
     assert len(llamadas) == cantidad
     valores = list(tabla.item(fila, 'values'))
     concepto = 'Concepto nuevo que todavía no se ha medido'
-    valores[list(tabla['columns']).index('conceptos')] = concepto
+    assert 'conceptos' not in tabla['displaycolumns']
+    valores[list(tabla['columns']).index('serie')] = concepto
     tabla._filas[fila]['values'] = tuple(valores)
     auto_ajustar_columnas(tabla)
     assert concepto in llamadas

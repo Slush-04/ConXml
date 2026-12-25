@@ -106,3 +106,14 @@ def test_exportar_nomina(tmp_path):
         salida = exportar_nomina(cat, excel_path)
         assert salida.is_file()
         assert salida.stat().st_size > 0
+        from openpyxl import load_workbook
+        from conxml.catalog.columnas_visor import TABLAS
+        wb = load_workbook(salida)
+        hoja = wb["Nóminas"]
+        assert [c.value for c in hoja[1]] == [t for _, t, _ in TABLAS["nomina"]]
+        ref = {k: hoja.cell(2, i) for i, (k, _, _) in enumerate(TABLAS["nomina"], 1)}
+        assert ref["num_empleado"].value == "07"
+        assert ref["total_otros_pagos"].value == 0
+        assert ref["neto"].value == f"={ref['subtotal_nomina'].coordinate}-{ref['total_deducciones'].coordinate}"
+        assert hoja.cell(3, ref["neto"].column).value.startswith("=SUBTOTAL(109,")
+        wb.close()

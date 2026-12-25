@@ -69,6 +69,13 @@ class Nomina:
     total_impuestos_retenidos: Decimal | None = None
     percepciones: list[Percepcion] = field(default_factory=list)
     deducciones: list[Deduccion] = field(default_factory=list)
+    nss: str | None = None
+    departamento: str | None = None
+    inicio_laboral: str | None = None
+    tipo_contrato: str | None = None
+    tipo_regimen: str | None = None
+    subsidio_pagado: Decimal | None = None
+    subsidio_causado: Decimal | None = None
 
 
 def _int(value: str | None) -> int | None:
@@ -154,7 +161,17 @@ def parse_nomina(comprobante: Comprobante) -> Nomina | None:
     percepciones, total_sueldos, total_gravado, total_exento = _parse_percepciones(el, nsmap)
     deducciones, total_impuestos_retenidos = _parse_deducciones(el, nsmap)
 
+    empleado = receptor[0].attrib if receptor else {}
+    subsidios = el.xpath("n12:OtrosPagos/n12:OtroPago[@TipoOtroPago='002']", namespaces=nsmap)
+    causados = el.xpath("n12:OtrosPagos/n12:OtroPago/n12:SubsidioAlEmpleo", namespaces=nsmap)
     return Nomina(
+        nss=empleado.get("NumSeguridadSocial"),
+        departamento=empleado.get("Departamento"),
+        inicio_laboral=empleado.get("FechaInicioRelLaboral"),
+        tipo_contrato=empleado.get("TipoContrato"),
+        tipo_regimen=empleado.get("TipoRegimen"),
+        subsidio_pagado=sum(_dec(n.get("Importe")) or Decimal(0) for n in subsidios) if subsidios else None,
+        subsidio_causado=sum(_dec(n.get("SubsidioCausado")) or Decimal(0) for n in causados) if causados else None,
         tipo_nomina=el.get("TipoNomina", ""),
         fecha_pago=_fecha(el.get("FechaPago")) or datetime.min,
         fecha_inicial_pago=_fecha(el.get("FechaInicialPago")) or datetime.min,
