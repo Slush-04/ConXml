@@ -1,4 +1,5 @@
 """Página visible, selección, exportación completa y trabajos reemplazados."""
+import gc
 from pathlib import Path
 from types import SimpleNamespace
 import threading
@@ -27,7 +28,14 @@ def esperar(root, condicion, segundos=30):
 
 
 @pytest.fixture
-def visor(tmp_path, monkeypatch):
+def visor(tmp_path, monkeypatch, request):
+    # El recolector puede ejecutar destructores de imágenes Tk de otras
+    # ventanas en el hilo que lee SQLite. Recoger esos ciclos en el hilo de UI.
+    gc.collect()
+    if gc.isenabled():
+        gc.disable()
+        request.addfinalizer(gc.enable)
+    request.addfinalizer(gc.collect)
     monkeypatch.setenv('CONXML_DATA_DIR', str(tmp_path))
     with Catalogo(tmp_path / 'cat.db') as cat:
         poblar(cat)
@@ -52,7 +60,10 @@ def visor(tmp_path, monkeypatch):
         consulta = p._consulta_visor()
         with Catalogo(app.db_path, solo_lectura=True) as catalogo:
             catalogo.conn.execute('BEGIN')
-            datos = LectorVisor(catalogo, consulta, cache=p._cache_consultas).pagina()
+            lector = LectorVisor(catalogo, consulta, cache=p._cache_consultas)
+            datos = lector.pagina()
+            if p._gestor().ocultar_vacias:
+                datos.vacias = lector.columnas_vacias(datos)
         p._tabla_cola.put(('listo', p._tabla_version, datos))
         p._procesar_cola_tabla()
         yield root, p, app, registros

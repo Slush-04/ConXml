@@ -200,7 +200,9 @@ def test_render_incremental_equivale_a_repintar_la_vista(tabla):
     tabla.sheet.refresh()
 
     def imagen():
-        return sorted((mt.gettags(i), tuple(mt.coords(i)), mt.itemcget(i, 'fill'),
+        # Tk añade «current» al objeto bajo el puntero, incluso sin moverlo.
+        return sorted((tuple(tag for tag in mt.gettags(i) if tag != 'current'),
+                       tuple(mt.coords(i)), mt.itemcget(i, 'fill'),
                        mt.itemcget(i, 'text') if i in mt.disp_text else '')
                       for i in (*mt.disp_text, *mt.disp_high))
 
@@ -233,13 +235,20 @@ def test_render_recicla_celdas_y_eventos_al_desplazarse(tabla, monkeypatch):
     monkeypatch.setattr(mt, '_redraw_precache_cells', medir)
     tabla.sheet.refresh()
     completa = cantidades.pop()
-    comandos = len(mt._tclCommands), len(mt.CH._tclCommands)
+    def comandos_persistentes():
+        # Los temporizadores de repintado se eliminan al vencer. Comparar los
+        # identificadores del resto detecta incluso reemplazos con igual conteo.
+        temporales = {mt.tk.call('after', 'info', timer)[0]
+                      for timer in mt.tk.call('after', 'info')}
+        return tuple(set(widget._tclCommands) - temporales for widget in (mt, mt.CH))
+
+    comandos = comandos_persistentes()
     for _ in range(12):
         cantidades.clear()
         tabla._desplazar_preciso(3, 5)
         tabla.update()
         assert sum(cantidades) < completa
-    assert comandos == (len(mt._tclCommands), len(mt.CH._tclCommands))
+    assert comandos == comandos_persistentes()
     tabla.cambiar_pagina(1)
     tabla.update()
     assert any(mt.itemcget(i, 'text') == 'UUID-150' for i in mt.disp_text)

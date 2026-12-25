@@ -145,6 +145,11 @@ def test_un_cambio_invalida_incluso_la_pagina_anterior(tmp_path, operacion):
 
 def test_pagos_reutiliza_totales_entre_vistas_y_se_invalida_al_cambiar_documentos(tmp_path):
     ruta = preparar(tmp_path / 'cat.db')
+    # Las tarjetas no suman monedas distintas. Esta prueba necesita un importe
+    # observable para detectar si se reutilizó el resumen antes de la edición.
+    with Catalogo(ruta) as cat:
+        cat.conn.execute("UPDATE doctos_relacionados SET moneda='MXN'")
+        cat.commit()
     cache = {}
     a = leer(ruta, ConsultaVisor('A', 'pagos', 'conciliacion'), cache)
     with Catalogo(ruta, solo_lectura=True) as cat:
@@ -154,11 +159,11 @@ def test_pagos_reutiliza_totales_entre_vistas_y_se_invalida_al_cambiar_documento
     assert a.resumen == b.resumen
     assert not any('comprobantes_resumen AS' in s for s in sql)
     with Catalogo(ruta) as cat:
-        cat.conn.execute("UPDATE doctos_relacionados SET imp_pagado='999.25' WHERE id=(SELECT MIN(id) FROM doctos_relacionados)")
+        cat.conn.execute("UPDATE doctos_relacionados SET imp_pagado=imp_pagado+1 WHERE id=(SELECT MIN(id) FROM doctos_relacionados)")
         cat.commit()
     c = leer(ruta, a.consulta, cache, a)
     assert c.resumen == leer(ruta, a.consulta, {}).resumen
-    assert c.resumen['doctos'] != a.resumen['doctos']
+    assert c.resumen['doctos'][1] == pytest.approx(a.resumen['doctos'][1] + 1)
 
 
 def test_catalogo_sustituido_no_reutiliza_revision_de_otra_historia(tmp_path):
