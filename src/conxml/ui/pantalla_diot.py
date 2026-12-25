@@ -4,11 +4,12 @@ from decimal import Decimal
 from pathlib import Path
 import re
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
 from conxml import diot
+from conxml.ui.tabla_visor import TablaVisor
 from conxml.ui import theme as th
 from conxml.ui.iconos import icono
 from conxml.ui.tablas import ajustar_columnas, formato_monto
@@ -85,23 +86,16 @@ class PantallaDiot(ctk.CTkFrame):
         marco.columnconfigure(0, weight=1)
         marco.rowconfigure(0, weight=1)
         columnas = ("RFC o ID", "Proveedor", "Operación", "Base 16%", "IVA acredit.", "Retenido", "Revisión")
-        self.tabla = ttk.Treeview(marco, columns=columnas, show="headings", selectmode="browse",
-                                  style="Tabla.Treeview", height=4)
+        self.tabla = TablaVisor(marco, columns=columnas, seleccion_por_filas=True)
         for col, ancho in zip(columnas, (140, 180, 90, 100, 100, 90, 100)):
             self.tabla.heading(col, text=col)
-            self.tabla.column(col, width=ancho, minwidth=70, anchor="e" if col in columnas[3:6] else "w")
-        self.tabla.tag_configure("alterno", background=th.FONDO)
+            self.tabla.column(col, width=ancho, minwidth=70, monetaria=col in columnas[3:6])
         self.tabla.tag_configure("avisos", foreground=th.AMBAR)
         self.tabla.tag_configure("listo", foreground=th.VERDE)
         self.tabla.grid(row=0, column=0, sticky="nsew")
-        for eje, fila, col, lado in (("vertical", 0, 1, "ns"), ("horizontal", 1, 0, "ew")):
-            vertical = eje == "vertical"
-            scroll = ttk.Scrollbar(marco, orient=eje, command=self.tabla.yview if vertical else self.tabla.xview)
-            scroll.grid(row=fila, column=col, sticky=lado)
-            self.tabla.configure(**{"yscrollcommand" if vertical else "xscrollcommand": scroll.set})
         self.tabla.bind("<Double-1>", lambda e: self.editar())
         self.tabla.bind("<Return>", lambda e: self.editar())
-        self.tabla.bind("<<TreeviewSelect>>", lambda e: self._acciones())
+        self.tabla.sheet.bind("<<SheetSelect>>", lambda e: self._acciones())
         self.vacio = ctk.CTkLabel(marco, text="", text_color=th.TEXTO_SECUNDARIO,
                                   font=(th.FUENTE, th.TAM_BODY), wraplength=360)
         botones = BarraAdaptable(lista)
@@ -192,12 +186,12 @@ class PantallaDiot(ctk.CTkFrame):
             self.vacio.place(relx=0.5, rely=0.58, anchor="center")
         for i, p in enumerate(self.datos):
             alerta = bool(p.avisos)
-            etiquetas = ["alterno"] if i % 2 else []
+            etiquetas = []
             if p.efectos or alerta:
                 etiquetas.append("listo" if p.efectos else "avisos")
             self.tabla.insert("", "end", iid=str(i), tags=etiquetas, values=(
-                p.rfc or p.identificacion, p.nombre, p.operacion or "—", formato_monto(p.entero(12)),
-                formato_monto(sum(p.entero(j) for j in range(18, 28))), formato_monto(p.entero(48)),
+                p.rfc or p.identificacion, p.nombre, p.operacion or "—", p.entero(12),
+                sum(p.entero(j) for j in range(18, 28)), p.entero(48),
                 "Revisado" if p.efectos else ("Con avisos" if alerta else "Pendiente")))
         ajustar_columnas(self.tabla)
         def suma(indices):

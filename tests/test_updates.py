@@ -199,7 +199,8 @@ try:
         root.update()
         time.sleep(.02)
     assert controller.release is not None
-    assert controller.button.cget('text') == '↓ Actualizar'
+    assert controller.button.cget('text') == 'Actualizar'
+    assert controller.button.cget('image') is not None
     dialogs = []
     actualizaciones.messagebox.askyesno = lambda *args, **kw: True
     actualizaciones.messagebox.showinfo = lambda *args, **kw: dialogs.append(args)

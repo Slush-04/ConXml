@@ -17,7 +17,7 @@ from conxml.config import Config
 from conxml.sat.archivo_solicitudes import limpiar_vencidas
 from conxml.sat.autorizacion_periodica import cargar_firma
 from conxml.sat.descarga_masiva import ClienteDescargaSAT, ErrorDescargaSAT, FiltroDescarga
-from conxml.sat.seguimiento import procesar_solicitud
+from conxml.sat.seguimiento import procesar_solicitud, solicitud_existente
 
 DIAS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']
 
@@ -160,17 +160,12 @@ def _solicitar(sat, cat: Catalogo, cliente: str, rfc: str, plan: dict, instante:
     direcciones = ('Emitidos', 'Recibidos') if plan['direccion'] == 'Ambos' else (plan['direccion'],)
     cantidad = 0
     for direccion in direcciones:
-        repetida = cat.conn.execute(
-            'SELECT id_sat FROM solicitudes_descarga WHERE cliente=? AND rfc=? AND direccion=? '
-            'AND fecha_inicial=? AND fecha_final=? AND tipo_comprobante=? AND (estado IN (1,2,3) OR estado IS NULL)',
-            (cliente, rfc, direccion, inicial.isoformat(), final.isoformat(), plan['tipo']),
-        ).fetchone()
-        if repetida:
-            continue
         filtro = FiltroDescarga(rfc=rfc, direccion=direccion, fecha_inicial=inicial,
                                 fecha_final=final, tipo_comprobante=plan['tipo'],
                                 hora_final=instante.time() if frecuencia == 'Diario' else None)
         filtro.validar()
+        if solicitud_existente(cat, cliente, filtro) is not None:
+            continue
         respuesta = sat.solicitar(filtro)
         if not respuesta.id_solicitud:
             raise ErrorDescargaSAT(respuesta.mensaje or 'El SAT no entregó un identificador de solicitud.')

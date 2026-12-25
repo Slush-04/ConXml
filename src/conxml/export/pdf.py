@@ -71,7 +71,7 @@ def generar_pdf(xml: Path, destino: Path) -> Path:
     estilos = getSampleStyleSheet()
     cuerpo = ParagraphStyle('FacturaTexto', parent=estilos['BodyText'], fontSize=8, leading=10, spaceAfter=0, textColor=colors.black, splitLongWords=True)
     pequeno = ParagraphStyle('FacturaSello', parent=cuerpo, fontSize=6.5, leading=8)
-    heading = ParagraphStyle('FacturaSeccion', parent=cuerpo, fontSize=10, leading=12, textColor=azul, spaceBefore=8, spaceAfter=18, fontName='Helvetica-Bold', keepWithNext=True)
+    heading = ParagraphStyle('FacturaSeccion', parent=cuerpo, fontSize=10, leading=12, textColor=azul, spaceBefore=10, spaceAfter=8, fontName='Helvetica-Bold', keepWithNext=True)
     story = []
 
     def texto(valor, estilo=cuerpo):
@@ -137,7 +137,8 @@ def generar_pdf(xml: Path, destino: Path) -> Path:
         estilo_cabecera = ParagraphStyle('CabeceraConceptos', parent=cuerpo, fontName='Helvetica-Bold', fontSize=6, leading=7.5, alignment=1)
         estilo_celda = ParagraphStyle('CeldaConceptos', parent=cuerpo, fontSize=6, leading=7.5, alignment=1)
         estilo_descripcion = ParagraphStyle('DescripcionConcepto', parent=estilo_celda, alignment=0)
-        anchos = [57,57,58,57,58,64,80,58,103]
+        importe_concepto = ParagraphStyle('ImporteConcepto', parent=estilo_celda, alignment=2)
+        anchos = [64,57,43,52,78,67,69,55,107]
         cabecera = ('Clave del producto y/o servicio','No. identificación','Cantidad','Clave de unidad','Unidad','Valor unitario','Importe','Descuento','Objeto impuesto')
         filas = [[texto(v, estilo_cabecera) for v in cabecera]]
         reglas = [('VALIGN',(0,0),(-1,-1),'TOP'), ('LEFTPADDING',(0,0),(-1,-1),3), ('RIGHTPADDING',(0,0),(-1,-1),3), ('TOPPADDING',(0,0),(-1,-1),2), ('BOTTOMPADDING',(0,0),(-1,-1),2), ('BACKGROUND',(0,0),(-1,0),gris), ('GRID',(0,0),(-1,0),.5,borde)]
@@ -146,34 +147,39 @@ def generar_pdf(xml: Path, destino: Path) -> Path:
             pedimentos = el.xpath('.//cfdi:InformacionAduanera/@NumeroPedimento',namespaces=NSMAP)
             prediales = el.xpath('./cfdi:CuentaPredial/@Numero',namespaces=NSMAP)
             datos = (el.get('ClaveProdServ',''),el.get('NoIdentificacion',''),el.get('Cantidad',''),el.get('ClaveUnidad',''),el.get('Unidad',''),el.get('ValorUnitario',''),el.get('Importe',''),el.get('Descuento',''),{'02':'Sí objeto de impuesto.'}.get(el.get('ObjetoImp'),el.get('ObjetoImp','')))
-            filas.append([texto(v,estilo_celda) for v in datos])
+            filas.append([texto(dinero(v), importe_concepto) if i in (5, 6, 7) else texto(v, estilo_celda)
+                          for i, v in enumerate(datos)])
             impuestos_concepto = [('Impuesto','Tipo','Base','Tipo Factor','Tasa o Cuota','Importe')]
             for impuesto in el.xpath('./cfdi:Impuestos/*/*', namespaces=NSMAP):
                 nombre = {'001':'ISR','002':'IVA','003':'IEPS'}.get(impuesto.get('Impuesto'),impuesto.get('Impuesto',''))
                 tasa = impuesto.get('TasaOCuota','')
                 if tasa and impuesto.get('TipoFactor') == 'Tasa':
                     tasa = porcentaje(tasa)
-                impuestos_concepto.append((nombre,{'Retencion':'Retención'}.get(etree.QName(impuesto).localname,etree.QName(impuesto).localname),impuesto.get('Base',''),impuesto.get('TipoFactor',''),tasa,impuesto.get('Importe','')))
+                impuestos_concepto.append((nombre,{'Retencion':'Retención'}.get(etree.QName(impuesto).localname,etree.QName(impuesto).localname),dinero(impuesto.get('Base')),impuesto.get('TipoFactor',''),tasa,dinero(impuesto.get('Importe'))))
             tax_width = sum(anchos[5:]) - 6
             tax = LongTable([[texto(v,estilo_cabecera if j == 0 else estilo_celda) for v in fila] for j, fila in enumerate(impuestos_concepto)], colWidths=[tax_width*x for x in (.14,.16,.17,.16,.19,.18)], repeatRows=1, splitInRow=1)
             tax.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),1),('RIGHTPADDING',(0,0),(-1,-1),1),('TOPPADDING',(0,0),(-1,-1),2),('BOTTOMPADDING',(0,0),(-1,-1),2)]))
             desc = texto(el.get('Descripcion',''), estilo_descripcion)
-            filas.append([texto('Descripción',estilo_cabecera),desc,'','','',tax,'','',''])
-            filas.append([texto('Número de pedimento',estilo_cabecera),'',texto('Número de cuenta predial',estilo_cabecera),'','','','','',''])
-            filas.append([texto(' / '.join(pedimentos),estilo_celda),'',texto(' / '.join(prediales),estilo_celda),'','','','','',''])
+            filas.append([texto('Descripción',estilo_cabecera),desc,'','','',tax if len(impuestos_concepto)>1 else '','','',''])
             reglas.extend([
                 ('GRID',(0,inicio),(-1,inicio),.5,borde),
                 ('SPAN',(1,inicio+1),(4,inicio+1)), ('SPAN',(5,inicio+1),(8,inicio+1)),
                 ('BACKGROUND',(0,inicio+1),(0,inicio+1),gris),
                 ('BOX',(0,inicio+1),(4,inicio+1),.5,borde), ('LINEAFTER',(0,inicio+1),(0,inicio+1),.5,borde),
+            ])
+            if max(desc.wrap(sum(anchos[1:5])-6,700)[1],tax.wrap(tax_width,700)[1]) + 60 < 560:
+                reglas.append(('NOSPLIT',(0,inicio),(-1,inicio + (3 if pedimentos or prediales else 1))))
+            if not pedimentos and not prediales:
+                continue
+            filas.append([texto('Número de pedimento',estilo_cabecera),'',texto('Número de cuenta predial',estilo_cabecera),'','','','','',''])
+            filas.append([texto(' / '.join(pedimentos),estilo_celda),'',texto(' / '.join(prediales),estilo_celda),'','','','','',''])
+            reglas.extend([
                 ('SPAN',(0,inicio+2),(1,inicio+2)), ('SPAN',(2,inicio+2),(3,inicio+2)),
                 ('SPAN',(0,inicio+3),(1,inicio+3)), ('SPAN',(2,inicio+3),(3,inicio+3)),
                 ('BACKGROUND',(0,inicio+2),(3,inicio+2),gris),
                 ('GRID',(0,inicio+2),(3,inicio+3),.5,borde),
                 ('SPAN',(4,inicio+2),(8,inicio+3)),
             ])
-            if max(desc.wrap(sum(anchos[1:5])-6,700)[1],tax.wrap(tax_width,700)[1]) + 60 < 560:
-                reglas.append(('NOSPLIT',(0,inicio),(-1,inicio+3)))
         conceptos_tabla = LongTable(filas, colWidths=anchos, repeatRows=1, splitInRow=1, hAlign='LEFT')
         conceptos_tabla.setStyle(TableStyle(reglas))
         story.append(conceptos_tabla)
@@ -197,11 +203,43 @@ def generar_pdf(xml: Path, destino: Path) -> Path:
             if el.get('TasaOCuota'):
                 label += ' ' + porcentaje(el.get('TasaOCuota'))
             totales.append(total_fila(label, '$ ' + dinero(el.get('Importe')) if el.get('Importe') is not None else el.get('TipoFactor')))
-    totales.append(total_fila('Total', '$ ' + dinero(str(c.total))))
+    locales = root.findall('cfdi:Complemento/{http://www.sat.gob.mx/implocal}ImpuestosLocales', NSMAP)
+    tipos_locales = [
+        ('TrasladosLocales', 'ImpLocTrasladado', 'TasadeTraslado', 'TotaldeTraslados', 'Traslado'),
+        ('RetencionesLocales', 'ImpLocRetenido', 'TasadeRetencion', 'TotaldeRetenciones', 'Retención'),
+    ]
+    for local in locales:
+        for nodo, _, _, atributo, tipo in tipos_locales:
+            valor = local.get(atributo)
+            if valor and (local.findall('{*}' + nodo) or dinero(valor).strip('0.') != ''):
+                totales.append(total_fila(tipo + ' local', '$ ' + dinero(valor)))
+    destacado = ParagraphStyle('ImporteTotal', parent=numero, fontName='Helvetica-Bold', fontSize=9)
+    totales.append([etiqueta('Total'), texto('$ ' + dinero(str(c.total)), destacado)])
     resumen = Table(totales, colWidths=(ancho*.35-6,ancho*.14-6))
     resumen.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('TOPPADDING',(0,0),(-1,-1),2),('BOTTOMPADDING',(0,0),(-1,-1),2)]))
+    resumen.setStyle(TableStyle([('LINEABOVE',(0,-1),(-1,-1),.65,borde),
+                                 ('TOPPADDING',(0,-1),(-1,-1),4)]))
     tabla([(bloque_campos(info,(100,ancho*.51-112)), resumen)], (ancho*.51, ancho*.49), lineas=False)
-    story.append(Spacer(1, 15))
+    story.append(Spacer(1, 8))
+    for local in locales:
+        seccion('Impuestos locales')
+        filas_locales = [('Tipo', 'Impuesto local', 'Tasa', 'Importe')]
+        for nodo, impuesto, tasa, _, tipo in tipos_locales:
+            for item in local.findall('{*}' + nodo):
+                valor = item.get(tasa)
+                filas_locales.append((tipo, item.get(impuesto, ''), valor + '%' if valor else '',
+                                       texto(dinero(item.get('Importe')), numero)))
+        cabecera_local = ParagraphStyle('TituloLocal', parent=cuerpo, fontName='Helvetica-Bold')
+        def tabla_local(filas, anchos):
+            t = tabla(filas, anchos, encabezado=True, estilo_encabezado=cabecera_local)
+            t.setStyle(TableStyle([('GRID',(0,0),(-1,-1),.4,borde), ('VALIGN',(0,0),(-1,-1),'MIDDLE')]))
+        tabla_local([('Versión', 'Total de retenciones', 'Total de traslados'),
+                     (local.get('version', local.get('Version', '')), texto(dinero(local.get('TotaldeRetenciones')), numero),
+                      texto(dinero(local.get('TotaldeTraslados')), numero))], (72, 138, 130))
+        if len(filas_locales) > 1:
+            story.append(Spacer(1, 5))
+            tabla_local(filas_locales, (86, 118, 54, 82))
+        story.append(Spacer(1, 13))
 
     def detalle(el, path=''):
         if not isinstance(el.tag, str):
@@ -242,7 +280,7 @@ def generar_pdf(xml: Path, destino: Path) -> Path:
         local = etree.QName(hijo).localname
         if local == 'Complemento':
             for complemento in hijo:
-                if isinstance(complemento.tag,str) and complemento.tag != '{' + NSMAP['tfd'] + '}TimbreFiscalDigital':
+                if complemento not in locales and isinstance(complemento.tag,str) and complemento.tag != '{' + NSMAP['tfd'] + '}TimbreFiscalDigital':
                     seccion('Complemento: ' + etree.QName(complemento).localname)
                     detalle(complemento)
         elif local not in {'Emisor','Receptor','Conceptos','Impuestos'}:
@@ -261,7 +299,7 @@ def generar_pdf(xml: Path, destino: Path) -> Path:
         etiqueta_sello = Paragraph('<b>' + escape(nombre) + ':</b>', cuerpo)
         contenido = texto(valor or 'No disponible en el XML', pequeno)
         story.extend([KeepTogether([etiqueta_sello, contenido]), Spacer(1,8)])
-    metadata = Table([[campo('RFC del proveedor de certificación',attr(timbre,'RfcProvCertif')), campo('Fecha y hora de certificación',attr(timbre,'FechaTimbrado'))], [campo('No. de serie del certificado SAT',attr(timbre,'NoCertificadoSAT')), texto('')]], colWidths=((ancho-120)*.53,(ancho-120)*.47))
+    metadata = Table([[campo('RFC del proveedor de certificación',attr(timbre,'RfcProvCertif')), campo('Fecha y hora de certificación',attr(timbre,'FechaTimbrado').replace('T', ' '))], [campo('No. de serie del certificado SAT',attr(timbre,'NoCertificadoSAT')), texto('')]], colWidths=((ancho-120)*.53,(ancho-120)*.47))
     metadata.setStyle(TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'),('LEFTPADDING',(0,0),(-1,-1),0),('RIGHTPADDING',(0,0),(-1,-1),12),('TOPPADDING',(0,0),(-1,-1),2),('BOTTOMPADDING',(0,0),(-1,-1),2)]))
     certificacion = [Paragraph('<b>Cadena original del complemento de certificación digital del SAT:</b>', cuerpo), texto(cadena_timbre(timbre) or 'No disponible en el XML', pequeno), Spacer(1,6), metadata]
     bloque = Table([[qr, certificacion]], colWidths=(115,ancho-115), hAlign='LEFT')

@@ -48,10 +48,10 @@ TRAMITES = {
 SECCIONES = [
     ("admin_xml", "COMPROBANTES", [
         ("descargas", "Descargas SAT"),
-        ("admin40", "XML 4.0"),
+        ("admin40", "Facturas XML 4.0"),
         ("cotejo", "Conciliación SAT"),
-        ("pagos", "Conciliación de pagos"),
-        ("nomina", "Recibos de nómina"),
+        ("pagos", "Pagos-PPD"),
+        ("nomina", "Nóminas"),
         ("diot", "Reporte DIOT"),
     ]),
     ("servicios", "SERVICIOS", list(TRAMITES.items())),
@@ -65,14 +65,15 @@ SECCIONES = [
 NOMBRE_ICONO = "logo_conxml"
 
 # Textos completos y breves del sidebar (compacto legible, no solo emojis).
+ANCHO_ICONOS = 60
 TEXTO_NAV_COMPLETO = {
     **TRAMITES,
     "descargas": "Descargas SAT",
     "resumen": "Resumen",
-    "admin40": "XML 4.0",
+    "admin40": "Facturas XML 4.0",
     "cotejo": "Conciliación SAT",
-    "pagos": "Conciliación de pagos",
-    "nomina": "Recibos de nómina",
+    "pagos": "Pagos-PPD",
+    "nomina": "Nóminas",
     "diot": "Reporte DIOT",
     "ajustes": "Configuración",
     "clientes": "Cambiar cliente",
@@ -85,10 +86,10 @@ TEXTO_NAV_BREVE = {
     "opinion": "32-D", "constancia": "Constancia",
     "descargas": "Descargas",
     "resumen": "Resumen",
-    "admin40": "XML 4.0",
+    "admin40": "Facturas\nXML 4.0",
     "cotejo": "Conciliación SAT",
-    "pagos": "Pagos",
-    "nomina": "Nómina",
+    "pagos": "Pagos-PPD",
+    "nomina": "Nóminas",
     "diot": "DIOT",
     "ajustes": "Ajustes",
     "clientes": "Cliente",
@@ -167,6 +168,8 @@ class ConXmlApp(ctk.CTkFrame):
             tk._default_root = master
         except Exception:
             pass
+        from conxml.ui.seguimiento_metadatos import SeguimientoMetadatos
+        self.seguimiento_metadatos = SeguimientoMetadatos(self)
         self.db_path = Config().db_path
         self._cola: queue.Queue = queue.Queue()
         self._progreso_lock = threading.Lock()
@@ -253,6 +256,10 @@ class ConXmlApp(ctk.CTkFrame):
             anchor="w", justify="left", wraplength=190,
         )
         self._lbl_cliente.pack(anchor="w", fill="x", padx=10, pady=(1, 8))
+        self._indicador_firma = ctk.CTkLabel(
+            self._marco_cliente, text="●  e.firma activa", text_color=th.VERDE,
+            font=(th.FUENTE, 11), height=15, anchor="w",
+        )
 
         # Navegación desplazable; el pie reserva espacio para actualizar.
         self._zona_nav = PaginaDesplazable(
@@ -335,18 +342,12 @@ class ConXmlApp(ctk.CTkFrame):
                 "titulo": titulo,
             }
 
+        self._ayuda_nav = ctk.CTkLabel(self, fg_color=th.SIDEBAR_TEXTO_ACTIVO,
+                                         text_color=th.FONDO_SIDEBAR, corner_radius=5, padx=10)
         for clave, boton in self._botones.items():
             boton.configure(image=icono(clave, th.SIDEBAR_TEXTO), compound="left", border_spacing=10)
-
-        # Información de Base de Datos en el pie del Sidebar
-        marco_bd = ctk.CTkFrame(self._panel_lateral, fg_color="transparent")
-        marco_bd.pack(fill="x", side="bottom", padx=16, pady=12, before=self._lbl_subtitulo)
-        self._marco_bd = marco_bd
-        self._lbl_version = ctk.CTkLabel(
-            marco_bd, text=f"Versión {__version__}",
-            text_color=th.SIDEBAR_TEXTO, font=(th.FUENTE, th.TAM_NOTA, "bold"),
-        )
-        self._lbl_version.pack(anchor="w", pady=(0, 10))
+            boton.bind("<Enter>", lambda _, k=clave: self._mostrar_ayuda_nav(k))
+            boton.bind("<Leave>", lambda _: self._ayuda_nav.place_forget())
 
         # Área de contenido
         self._contenido = ctk.CTkFrame(self, fg_color=th.FONDO, corner_radius=0)
@@ -376,10 +377,11 @@ class ConXmlApp(ctk.CTkFrame):
         # La pantalla inicial activa se define al llamar a navegar("resumen")
 
         # El control permanece en la cabecera lateral al contraer la navegación.
+        self._icono_menu = icono("menu", th.SIDEBAR_TEXTO_ACTIVO)
         self._btn_sidebar = ctk.CTkButton(
             self._cabecera_lateral,
             text="",
-            image=icono("menu", th.SIDEBAR_TEXTO_ACTIVO),
+            image=self._icono_menu,
             width=36,
             height=30,
             fg_color="transparent",
@@ -416,7 +418,7 @@ class ConXmlApp(ctk.CTkFrame):
 
     def mostrar_ayuda(self) -> None:
         ventana = ctk.CTkToplevel(self.master)
-        ventana.title("ConXml — Ayuda")
+        ventana.title(f"ConXml {__version__} — Ayuda")
         ventana.geometry("510x260")
         ventana.resizable(False, False)
         ventana.configure(fg_color=th.FONDO)
@@ -445,7 +447,20 @@ class ConXmlApp(ctk.CTkFrame):
         self.avisos_fiscales["cotejo"] = sum(estado[1:]) if estado else 0
         self.actualizar_avisos_fiscales()
 
+    def _mostrar_ayuda_nav(self, clave):
+        if self.sidebar_visible:
+            return
+        boton = self._botones[clave]
+        cantidad = self.avisos_fiscales.get(clave)
+        texto = TEXTO_NAV_COMPLETO[clave] + (f" ({cantidad})" if cantidad else "")
+        y = boton.winfo_rooty() - self.winfo_rooty() + boton.winfo_height() / 2
+        self._ayuda_nav.configure(text=texto)
+        self._ayuda_nav.place(x=self.ancho_sidebar + 6, rely=y / max(1, self.winfo_height()), anchor="w")
+        self._ayuda_nav.lift()
+
     def actualizar_avisos_fiscales(self):
+        if not self.sidebar_visible:
+            return
         etiquetas = TEXTO_NAV_BREVE if self._ancho_compacto else TEXTO_NAV_COMPLETO
         for clave, cantidad in self.avisos_fiscales.items():
             texto = etiquetas[clave] + (f" ({cantidad})" if cantidad else "")
@@ -593,12 +608,14 @@ class ConXmlApp(ctk.CTkFrame):
 
     def seleccionar_cliente(self, clave: str) -> None:
         """Fija el cliente de trabajo y entra al resumen principal."""
+        self.seguimiento_metadatos.detener()
         self.cliente_actual = clave
         inicializar_boveda(Config(), clave)
         self._actualizar_cliente_sidebar()
         self.navegar("resumen")
 
     def _actualizar_cliente_sidebar(self) -> None:
+        cliente = None
         texto = self.cliente_actual or "Selecciona un cliente"
         if self.cliente_actual:
             try:
@@ -608,6 +625,9 @@ class ConXmlApp(ctk.CTkFrame):
                     texto = cliente["nombre"]
             except Exception:
                 pass
+        descargas = self._pantallas.get("descargas")
+        if descargas:
+            descargas.actualizar_indicador(cliente["rfc"] if cliente else "")
         try:
             self._lbl_cliente.configure(text=texto)
         except Exception:
@@ -644,22 +664,21 @@ class ConXmlApp(ctk.CTkFrame):
         return self._sidebar_visible
 
     def alternar_sidebar(self) -> None:
-        """Oculta o muestra el menú lateral sin alterar la pantalla activa."""
+        """Alterna entre navegación con etiquetas y solo iconos."""
         self._sidebar_visible = not self._sidebar_visible
-        try:
-            if self._sidebar_visible:
-                self.columnconfigure(0, weight=0, minsize=self.ancho_sidebar)
-                self._cabecera_lateral.configure(width=self.ancho_sidebar)
-                self._marca_lateral.pack(side="left", padx=(16, 0), before=self._btn_sidebar)
-                self._panel_lateral.grid()
-            else:
-                self.columnconfigure(0, weight=0, minsize=52)
-                self._panel_lateral.grid_remove()
-                self._marca_lateral.pack_forget()
-                self._cabecera_lateral.configure(width=52)
-            self.after_idle(self._aplicar_responsive_inicial)
-        except Exception:
-            self._sidebar_visible = not self._sidebar_visible
+        self._panel_lateral.pack_propagate(self._sidebar_visible)
+        self._ayuda_nav.place_forget()
+        if self.sidebar_visible:
+            self._marca_lateral.pack(side="left", padx=(16, 0), before=self._btn_sidebar)
+            self._btn_sidebar.configure(image=self._icono_menu, text="")
+        else:
+            self._marca_lateral.pack_forget()
+            self._btn_sidebar.configure(image=self._logo_lateral, text="" if self._logo_lateral else "CX")
+        self._btn_sidebar.pack_configure(padx=8 if self.sidebar_visible else 12)
+        if self.actualizaciones is not None:
+            self.actualizaciones.actualizar_boton()
+        self._aplicar_sidebar(self._ancho_compacto)
+        self.after_idle(self._aplicar_responsive_inicial)
 
     def alternar_detalles(self) -> None:
         self._detalles_ocultos_por_altura = False
@@ -734,41 +753,40 @@ class ConXmlApp(ctk.CTkFrame):
                     pass
 
     def _aplicar_sidebar(self, compacto: bool) -> None:
+        iconos = not self.sidebar_visible
         ancho = resp.ANCHO_SIDEBAR_COMPACTO if compacto else resp.ANCHO_SIDEBAR
-        try:
-            self.columnconfigure(0, weight=0, minsize=ancho if self._sidebar_visible else 52)
-            self._panel_lateral.configure(width=ancho)
-            self._marca_lateral.configure(text="" if compacto else " CONXML", font=(th.FUENTE, 18, "bold"))
-            if self._sidebar_visible:
-                self._cabecera_lateral.configure(width=ancho)
-        except Exception:
-            pass
+        if iconos:
+            ancho = ANCHO_ICONOS
+        self.columnconfigure(0, weight=0, minsize=ancho)
+        self._panel_lateral.configure(width=ancho)
+        self._cabecera_lateral.configure(width=ancho)
+        self._marca_lateral.configure(text="" if compacto else " CONXML")
+        etiquetas = TEXTO_NAV_BREVE if compacto else TEXTO_NAV_COMPLETO
         for clave, boton in self._botones.items():
-            texto = (TEXTO_NAV_BREVE if compacto else TEXTO_NAV_COMPLETO).get(clave)
-            if texto is not None:
-                try:
-                    boton.configure(text=texto)
-                except Exception:
-                    pass
+            boton.configure(text="" if iconos else etiquetas[clave],
+                            anchor="center" if iconos else "w", border_spacing=2 if iconos else 10,
+                            width=34 if iconos else 140)
+            boton.grid_configure(padx=(0, 0 if iconos else 6))
         self.actualizar_avisos_fiscales()
-        for clave_grupo, grupo in self._grupos.items():
-            titulo = (TITULO_GRUPO_BREVE if compacto else TITULO_GRUPO_COMPLETO).get(
-                clave_grupo, grupo.get("titulo", clave_grupo)
-            )
-            marca = "▾" if grupo.get("abierto", True) else "▸"
-            try:
-                grupo["boton"].configure(text=f"{marca} {titulo}")
-            except Exception:
-                pass
-        try:
-            if compacto:
-                self._lbl_subtitulo.pack_forget()
-                self._marco_cliente.pack_forget()
+        for clave, grupo in self._grupos.items():
+            if iconos:
+                grupo["boton"].grid_remove()
             else:
-                self._lbl_subtitulo.pack(anchor="w", padx=16, pady=(0, 20), before=self._zona_nav._parent_frame)
-                self._marco_cliente.pack(fill="x", padx=10, pady=(0, 14), before=self._zona_nav._parent_frame)
-        except Exception:
-            pass
+                marca = "▾" if grupo["abierto"] else "▸"
+                grupo["boton"].configure(text=f"{marca} {self._titulo_grupo(clave)}")
+                grupo["boton"].grid()
+            for hijo in grupo["hijos"]:
+                for widget in (self._botones[hijo], self._indicadores[hijo]):
+                    if iconos or grupo["abierto"]:
+                        widget.grid()
+                    else:
+                        widget.grid_remove()
+        if compacto or iconos:
+            self._lbl_subtitulo.pack_forget()
+            self._marco_cliente.pack_forget()
+        else:
+            self._lbl_subtitulo.pack(anchor="w", padx=16, pady=(0, 20), before=self._zona_nav._parent_frame)
+            self._marco_cliente.pack(fill="x", padx=10, pady=(0, 14), before=self._zona_nav._parent_frame)
 
     def _aplicar_modo_altura(self, baja: bool) -> None:
         if baja:
@@ -782,6 +800,9 @@ class ConXmlApp(ctk.CTkFrame):
 
     def actualizar_resumen(self) -> None:
         self._pantallas["resumen"].actualizar_metricas()
+        cotejo = self._pantallas.get("cotejo")
+        if cotejo is not None and self._pantalla_actual is cotejo and cotejo.control_visible():
+            cotejo.cargar("ver")
 
     def registro(self, texto: str) -> None:
         logger = logging.getLogger("conxml.ui")
@@ -930,6 +951,7 @@ class ConXmlApp(ctk.CTkFrame):
                 self._cierre_solicitado = True
                 self._texto_operacion.configure(text=f"{self._operacion_texto} · Se cerrará al terminar")
             return
+        self.seguimiento_metadatos.detener()
         self.guardar_sesion()
         if estado_local.cargar().get('respaldo_al_cerrar', True):
             self.ejecutar(lambda: respaldo_automatico(Config().base), self._cerrar_con_respaldo, 'Guardando respaldo local antes de cerrar')
@@ -947,6 +969,7 @@ class ConXmlApp(ctk.CTkFrame):
 
     def recargar_datos_locales(self):
         """Reconstruye las pantallas después de restaurar sin reescribir la sesión."""
+        self.seguimiento_metadatos.detener()
         self.after_cancel(self._poll_after)
         if self._resize_after:
             self.after_cancel(self._resize_after)

@@ -4,7 +4,7 @@ import io
 import json
 import re
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -19,6 +19,53 @@ from conxml.pertenencia import direccion_comprobante, rfc_actual
 SENTIDOS = ("Emitidos", "Recibidos")
 FALTAN = {"XML faltante", "XML dañado"}
 OK = {"Conciliado", "Cancelado"}
+DIFERENCIAS_REALES = {"Solo local", "Datos diferentes", "Estatus diferente"}
+
+
+def recuperable(fila):
+    return fila["sat"] == "Vigente" and fila["estado"] in FALTAN
+
+
+def faltante_vigente(fila):
+    return fila["sat"] == "Vigente" and fila["estado"] == "XML faltante"
+
+
+def clasificar(meta, local, problema, con_fuente):
+    """Separar el estado del archivo de la acción y del estatus fiscal."""
+    if problema:
+        if meta and meta["sat"] == "Vigente":
+            motivo = "Reponer el archivo dañado" if problema == "XML dañado" else "Obtener el XML vigente"
+            return problema, "Recuperar", motivo
+        if meta:
+            return "Cancelado", "Sin acción", f"Cancelado en SAT · {problema}"
+        if not con_fuente:
+            return problema, "Sin validar", "Consultar metadatos antes de recuperar"
+        return problema, "Revisar", "Solo local. Verificar el UUID y el archivo"
+    if not meta:
+        if con_fuente:
+            return "Solo local", "Revisar", "UUID ausente en los metadatos del periodo"
+        return "Sin validar", "Sin validar", "Consultar metadatos del periodo"
+
+    cambios = [nombre for nombre, a, b in (
+        ("RFC emisor", meta["emisor"], local["emisor_rfc"]),
+        ("RFC receptor", meta["receptor"], local["receptor_rfc"]),
+        ("tipo", meta["tipo"], local["tipo_comprobante"]),
+        ("fecha", meta["fecha"], local["fecha"]),
+        ("total", Decimal(meta["monto"]), Decimal(local["total"])),
+    ) if a != b]
+    if meta["moneda"] and meta["moneda"] != local["moneda"]:
+        cambios.append("moneda")
+    if local["estatus"] and local["estatus"] != meta["sat"]:
+        cambios.append("estatus")
+    if meta["sat"] == "Cancelado":
+        detalle = " · Difiere " + ", ".join(cambios) if cambios else ""
+        return "Cancelado", "Sin acción", "Cancelado en SAT" + detalle
+    if cambios:
+        resultado = "Estatus diferente" if cambios == ["estatus"] else "Datos diferentes"
+        return resultado, "Revisar", "Comparar " + ", ".join(cambios)
+    return "Conciliado", "Sin acción", ""
+
+
 UUID = re.compile(r"[A-F0-9]{8}-(?:[A-F0-9]{4}-){3}[A-F0-9]{12}")
 LIMITE = 256 * 1024 * 1024
 
@@ -206,6 +253,21 @@ def _archivo(fila):
     return ""
 
 
+def contar(filas):
+    """Las acciones son excluyentes. El estatus cancelado también puede tener un problema de archivo."""
+    acciones = Counter(f["accion"] for f in filas)
+    estados = Counter(f["estado"] for f in filas)
+    return dict(
+        recuperar=acciones["Recuperar"], revisar=acciones["Revisar"], sin_validar=acciones["Sin validar"],
+        diferencias=len(filas) - acciones["Sin acción"],
+        faltantes_vigentes=sum(faltante_vigente(f) for f in filas),
+        danados=estados["XML dañado"], reales=sum(estados[e] for e in DIFERENCIAS_REALES),
+        cancelados=sum(f["sat"] == "Cancelado" for f in filas),
+        # El historial conserva todos los faltantes, incluidos los cancelados.
+        faltan=sum(f.get("problema_xml", f["estado"]) in FALTAN and bool(f["sat"]) for f in filas),
+    )
+
+
 def comparar(config, periodo, *, registrar=True, recuperados=()):
     with Catalogo(config.db_path) as cat, cat.conn as db:
         db.row_factory = sqlite3.Row
@@ -228,20 +290,8 @@ def comparar(config, periodo, *, registrar=True, recuperados=()):
             if l and uuid in estados and estados[uuid]["fecha"] >= (l["estatus_fecha"] or ""):
                 l["estatus"] = estados[uuid]["estado"]
             problema = _archivo(l) if l else "XML faltante"
-            if not m:
-                estado = problema or ("Solo local" if fuente else "Sin validar")
-            elif problema:
-                estado = problema
-            elif (m["emisor"] != l["emisor_rfc"] or m["receptor"] != l["receptor_rfc"]
-                  or m["tipo"] != l["tipo_comprobante"] or m["fecha"] != l["fecha"]
-                  or Decimal(m["monto"]) != Decimal(l["total"])
-                  or (m["moneda"] and m["moneda"] != l["moneda"])):
-                estado = "Datos diferentes"
-            elif l["estatus"] and l["estatus"] != m["sat"]:
-                estado = "Estatus diferente"
-            else:
-                estado = "Cancelado" if m["sat"] == "Cancelado" else "Conciliado"
-            filas.append(dict(uuid=uuid, estado=estado, direccion=periodo.direccion,
+            estado, accion, motivo = clasificar(m, l, problema, fuente is not None)
+            filas.append(dict(uuid=uuid, problema_xml=problema, estado=estado, accion=accion, motivo=motivo, direccion=periodo.direccion,
                 fecha=m.get("fecha", l.get("fecha")), emisor=m.get("emisor", l.get("emisor_rfc")),
                 receptor=m.get("receptor", l.get("receptor_rfc")), tipo=m.get("tipo", l.get("tipo_comprobante")),
                 emisor_nombre=m.get("nombre_emisor", l.get("emisor_nombre")),
@@ -250,18 +300,32 @@ def comparar(config, periodo, *, registrar=True, recuperados=()):
                 monto=m.get("monto"), total=l.get("total"), moneda=m.get("moneda") or l.get("moneda") or "Sin identificar",
                 moneda_sat=m.get("moneda"), moneda_local=l.get("moneda"), baja=m.get("baja"), ruta=l.get("ruta"),
                 recuperado=(uuid in recuperados or uuid in anteriores) and bool(l) and not problema))
-        pendientes = db.execute("SELECT tipo,estado FROM cotejo_pedido WHERE " + CLAVE, periodo.llave).fetchall()
-        dif = sum(f["estado"] not in OK for f in filas)
-        faltan = sum(f["estado"] in FALTAN and bool(f["sat"]) for f in filas)
-        cancelados = sum(f["sat"] == "Cancelado" for f in filas)
+        conteos = contar(filas)
+        dif = conteos["diferencias"]
         origen = fuente["origen"] if fuente else "Sin metadatos"
-        cierre = ("Pendiente SAT" if pendientes else "Sin conciliar" if not fuente else
-                  "Diferencias" if dif else "Cobertura sin confirmar" if not fuente["completo"] else
-                  "En curso" if periodo.mes >= date.today().isoformat()[:7] or fuente["fecha"][:7] <= periodo.mes
-                  else "Conciliado")
         if registrar:
             db.execute("BEGIN IMMEDIATE")
             rfc_actual(db, periodo.cliente, periodo.rfc)
+            # Un folio agotado no bloquea un mes ya cubierto por otra descarga.
+            # Conservar su estado original y nunca retirar solicitudes en curso.
+            if not dif and fuente and fuente["completo"] and origen == "SAT":
+                agotado = db.execute("SELECT solicitud,objetivos FROM cotejo_pedido WHERE " + CLAVE +
+                    " AND tipo='CFDI' AND estado='Error · SAT 5008'", periodo.llave).fetchone()
+                if agotado and agotado[0]:
+                    objetivos = set(json.loads(agotado[1] or "[]"))
+                    verificados = {f["uuid"] for f in filas if f["sat"] and f["ruta"] and not f["problema_xml"]}
+                    if objetivos and objetivos <= verificados:
+                        args = (*periodo.llave, agotado[0])
+                        db.execute("""INSERT OR IGNORE INTO cotejo_rechazo
+                            SELECT cliente,rfc,periodo,direccion,tipo,solicitud,estado,fecha,solicitud
+                            FROM cotejo_pedido WHERE """ + CLAVE + " AND solicitud=?", args)
+                        db.execute("DELETE FROM cotejo_pedido WHERE " + CLAVE + " AND solicitud=?", args)
+        pendientes = db.execute("SELECT tipo,estado FROM cotejo_pedido WHERE " + CLAVE, periodo.llave).fetchall()
+        cierre = ("Pendiente SAT" if pendientes else "Sin conciliar" if not fuente else
+                  "Pendientes" if dif else "Cobertura sin confirmar" if not fuente["completo"] else
+                  "En curso" if periodo.mes >= date.today().isoformat()[:7] or fuente["fecha"][:7] <= periodo.mes
+                  else "Conciliado")
+        if registrar:
             nuevos = [f["uuid"] for f in filas if f["recuperado"] and f["uuid"] in recuperados]
             db.executemany("INSERT OR IGNORE INTO cotejo_recuperado VALUES (?,?,?,?,?)",
                            ((*periodo.llave, uuid) for uuid in nuevos))
@@ -271,9 +335,9 @@ def comparar(config, periodo, *, registrar=True, recuperados=()):
             db.execute("""INSERT INTO cotejo_historial(cliente,rfc,periodo,direccion,fecha,origen,total,
                 locales,faltantes,diferencias,cancelados,recuperados,cierre) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (*periodo.llave, datetime.now().isoformat(timespec="seconds"), origen, len(sat),
-                 len(locales), faltan, dif, cancelados, len(nuevos), cierre))
-        return dict(filas=filas, sat=len(sat), locales=len(locales), faltan=faltan, diferencias=dif,
-                    cancelados=cancelados, cierre=cierre, origen=origen, fecha=fuente["fecha"] if fuente else "",
+                 len(locales), conteos["faltan"], dif, conteos["cancelados"], len(nuevos), cierre))
+        return dict(filas=filas, sat=len(sat), locales=len(locales), **conteos,
+                    cierre=cierre, origen=origen, fecha=fuente["fecha"] if fuente else "",
                     pendientes=[tuple(r) for r in pendientes], coincidencias=len(sat.keys() & locales.keys()))
 
 
@@ -298,14 +362,79 @@ def importes(filas):
     return [(*k, a, b, a-b) for k, (a,b) in sorted(grupos.items())]
 
 
-def control_mensual(historia, anio, sentidos):
-    ultimos = {}
-    for h in historia:
-        ultimos.setdefault((h["periodo"], h["direccion"]), h)
+CONTROL = {
+    "periodo": "Periodo", "direccion": "Dirección",
+    "importe_sat": "Importe SAT", "importe_local": "Importe ConXml", "diferencia": "Diferencia",
+    "total": "CFDI SAT", "locales": "XML locales", "faltantes_vigentes": "Faltantes vigentes",
+    "danados": "Dañados", "cancelados": "Cancelados", "reales": "Diferencias reales",
+    "cierre": "Resultado", "fecha": "Metadatos guardados",
+}
+
+
+def resumen_anual(control):
+    for mes in control:
+        fila = {k: mes[k] for k in CONTROL if k in mes}
+        grupos = [g for g in importes(mes["comprobantes"]) if g[1] == "I" and g[3] == "Vigente"]
+        if len(grupos) == 1:
+            _, _, moneda, _, sat, local, diferencia = grupos[0]
+            fila.update(divisa=moneda, importe_local=local)
+            if mes.get("fecha"):
+                fila.update(importe_sat=sat, diferencia=diferencia)
+        elif grupos:
+            fila["varias_divisas"] = True
+        if not mes.get("fecha") and fila["cierre"] != "Pendiente SAT":
+            fila["cierre"] = "Sin metadatos"
+        elif fila["cierre"] == "Pendientes":
+            if mes["recuperar"]:
+                fila["cierre"] = "XML faltantes o dañados" if mes["danados"] else "XML faltantes"
+            elif mes["reales"]:
+                fila["cierre"] = "Diferencias reales"
+        yield fila
+
+
+def desglose_importes(mes):
+    filas = mes["comprobantes"]
+    for _, tipo, moneda, estado, sat, local, diferencia in importes(filas):
+        yield dict(tipo=tipo, estado=estado, divisa=moneda,
+                   importe_sat=sat if mes.get("fecha") else None, importe_local=local,
+                   diferencia=diferencia if mes.get("fecha") else None)
+    pagos = Counter(f["sat"] or f["local"] or "Sin validar" for f in filas if f["tipo"] == "P")
+    for estado, cantidad in sorted(pagos.items()):
+        yield dict(tipo="P", estado=estado, pagos=cantidad)
+
+
+def control_mensual(config, periodo, resumen):
+    """Compara el ejercicio con el catálogo actual sin modificar el historial."""
+    anio = periodo.mes[:4]
+    args = (periodo.cliente, periodo.rfc, anio + "-%")
+    with Catalogo(config.db_path, solo_lectura=True) as cat:
+        rfc_actual(cat.conn, periodo.cliente, periodo.rfc)
+        disponibles = set(map(tuple, cat.conn.execute("""
+            SELECT periodo,direccion FROM cotejo_sat WHERE cliente=? AND rfc=? AND periodo LIKE ?
+            UNION SELECT periodo,direccion FROM cotejo_pedido WHERE cliente=? AND rfc=? AND periodo LIKE ?
+            UNION SELECT periodo,direccion FROM cotejo_historial WHERE cliente=? AND rfc=? AND periodo LIKE ?
+        """, args * 3)))
+        for direccion, campo in (("Emitidos", "emisor_rfc"), ("Recibidos", "receptor_rfc")):
+            if direccion in resumen:
+                disponibles.update((mes, direccion) for (mes,) in cat.conn.execute(f"""
+                    SELECT DISTINCT substr(c.fecha, 1, 7) FROM comprobantes c
+                    JOIN comprobantes_clientes a ON a.uuid=c.uuid
+                    WHERE a.cliente=? AND c.{campo}=? AND c.fecha LIKE ?""", args))
     for i in range(1, 13):
         mes = f"{anio}-{i:02}"
-        for d in sentidos:
-            yield ultimos.get((mes, d), dict(periodo=mes, direccion=d, cierre="Sin conciliar"))
+        for direccion, actual in resumen.items():
+            fila = dict(periodo=mes, direccion=direccion, cierre="Sin conciliar", comprobantes=[])
+            if (mes, direccion) in disponibles:
+                p = Periodo(periodo.cliente, periodo.rfc, mes, direccion)
+                r = actual if mes == periodo.mes else comparar(config, p, registrar=False)
+                fila.update(cierre=r["cierre"], locales=r["locales"], origen=r["origen"], fecha=r["fecha"],
+                            comprobantes=r["filas"])
+                if r["fecha"]:
+                    fila.update(total=r["sat"], cancelados_sin_xml=sum(
+                        f["sat"] == "Cancelado" and f["problema_xml"] == "XML faltante" for f in r["filas"]))
+                    for k in ("faltantes_vigentes", "danados", "reales", "recuperar", "revisar", "cancelados"):
+                        fila[k] = r[k]
+            yield fila
 
 
 def aviso(ruta, cliente, periodo=None, tipo=None, direccion=None):
@@ -336,25 +465,30 @@ def aviso(ruta, cliente, periodo=None, tipo=None, direccion=None):
             if tipo:
                 where += " AND tipo=?"
                 args.append(tipo)
-            n = db.execute("SELECT COUNT(*) FROM cotejo_resultado WHERE "+where+
-                           " AND estado NOT IN ('Conciliado','Cancelado')", args).fetchone()[0]
+            # Los resultados anteriores guardaban los cancelados sin archivo como faltantes.
+            n = db.execute("""SELECT COUNT(*) FROM cotejo_resultado r WHERE """ + where + """
+                AND estado NOT IN ('Conciliado','Cancelado')
+                AND (r.direccion,r.uuid) NOT IN (
+                    SELECT s.direccion,j.key FROM cotejo_sat s, json_each(s.datos) j
+                    WHERE s.cliente=? AND s.rfc=? AND s.periodo=?
+                    AND json_extract(j.value,'$.sat')='Cancelado')""", args + args[:3]).fetchone()[0]
             return periodo, n, pendientes
     except (ValueError, sqlite3.Error):
         return None
 
 
-CAMPOS = {"estado":"Resultado", "direccion":"Dirección", "tipo":"Tipo", "fecha":"Emisión",
+CAMPOS = {"accion":"Acción", "estado":"Resultado", "sat":"Estado SAT", "motivo":"Detalle", "direccion":"Dirección", "tipo":"Tipo", "fecha":"Emisión",
           "emisor_nombre":"Emisor", "emisor":"RFC emisor", "receptor_nombre":"Receptor",
           "receptor":"RFC receptor", "monto":"Total SAT", "total":"Total local", "moneda":"Moneda",
-          "sat":"Estado SAT", "local":"Estado previo", "baja":"Cancelación", "uuid":"UUID",
+          "local":"Estado previo", "baja":"Cancelación", "uuid":"UUID",
           "serie":"Serie", "folio":"Folio", "ruta":"Archivo"}
 HIST = {"periodo":"Periodo", "direccion":"Dirección", "cierre":"Revisión", "total":"SAT",
-        "locales":"Locales", "faltantes":"Faltantes", "diferencias":"Por revisar",
+        "locales":"Locales", "faltantes":"Faltantes y dañados SAT", "diferencias":"Pendientes totales",
         "cancelados":"Cancelados", "recuperados":"Recuperados", "fecha":"Fecha de revisión", "origen":"Fuente"}
 TOTALES = ("Dirección", "Tipo", "Moneda", "Estado", "SAT", "ConXml", "Diferencia")
 
 
-def exportar(ruta, periodo, filas, historia, resumen):
+def exportar(ruta, periodo, filas, historia, resumen, *, solo_pendientes=False):
     from openpyxl import Workbook
     from openpyxl.styles import PatternFill, Font
     from openpyxl.utils import get_column_letter
@@ -365,7 +499,7 @@ def exportar(ruta, periodo, filas, historia, resumen):
         ws = wb.create_sheet(titulo)
         ws.freeze_panes = "A2"
         for i, nombre in enumerate(columnas, 1):
-            ws.column_dimensions[get_column_letter(i)].width = 40 if nombre in ("UUID","Archivo","Emisor","Receptor") else 21
+            ws.column_dimensions[get_column_letter(i)].width = 48 if nombre == "Detalle" else 40 if nombre in ("UUID","Archivo","Emisor","Receptor") else 21
         def linea(vals, cabecera=False):
             celdas = []
             for v in vals:
@@ -377,6 +511,8 @@ def exportar(ruta, periodo, filas, historia, resumen):
                     celda.fill = PatternFill("solid", fgColor="243966")
                 elif isinstance(v, Decimal):
                     celda.number_format = '#,##0.00####'
+                elif v in ("Recuperar", "Revisar"):
+                    celda.fill = PatternFill("solid", fgColor="FFF0C2" if v == "Recuperar" else "FADBD8")
                 elif isinstance(v, str) and v in FALTAN | OK:
                     celda.fill = PatternFill("solid", fgColor="D6F5E7" if v in OK else "FFE4D7")
                 celdas.append(celda)
@@ -388,13 +524,28 @@ def exportar(ruta, periodo, filas, historia, resumen):
             n += 1
         ws.auto_filter.ref = f"A1:{get_column_letter(len(columnas))}{n}"
 
-    hoja("Resumen", ("RFC","Periodo","Dirección","Cobertura","SAT","Locales","Diferencias","Fuente","Fecha fuente"),
-         ((periodo.rfc, periodo.mes, d, r["cierre"], r["sat"], r["locales"], r["diferencias"], r["origen"],r["fecha"])
-          for d,r in resumen.items()))
+    conteos = {"sat":"SAT", "locales":"Locales", "faltantes_vigentes":"Faltantes vigentes",
+               "danados":"XML dañados", "cancelados":"Cancelados", "reales":"Diferencias reales",
+               "recuperar":"Recuperar", "revisar":"Revisar", "sin_validar":"Sin validar",
+               "diferencias":"Pendientes totales"}
+    def resumen_exportado():
+        for d, r in resumen.items():
+            datos = r
+            if solo_pendientes:
+                detalle = [f for f in filas if f["direccion"] == d]
+                datos = dict(contar(detalle), sat=sum(bool(f["sat"]) for f in detalle),
+                             locales=sum(f["total"] is not None for f in detalle))
+            yield (periodo.rfc, periodo.mes, d, r["cierre"], *(datos[k] for k in conteos), r["origen"], r["fecha"])
+
+    hoja("Resumen", ("RFC","Periodo","Dirección","Cierre del periodo",*conteos.values(),"Fuente","Fecha fuente"),
+         resumen_exportado())
     hoja("Importes", TOTALES, importes(filas))
     for nombre, filtro in (("Conciliación", lambda f: True), ("Emitidos", lambda f:f["direccion"]=="Emitidos"),
-            ("Recibidos", lambda f:f["direccion"]=="Recibidos"), ("Faltantes", lambda f:f["estado"] in FALTAN),
-            ("Cancelados", lambda f:f["sat"]=="Cancelado"), ("Diferencias", lambda f:f["estado"] not in OK),
+            ("Recibidos", lambda f:f["direccion"]=="Recibidos"), ("Faltantes vigentes", faltante_vigente),
+            ("XML dañados", lambda f:f["estado"] == "XML dañado"),
+            ("Diferencias reales", lambda f:f["estado"] in DIFERENCIAS_REALES),
+            ("Recuperar", recuperable), ("Revisar", lambda f:f["accion"] == "Revisar"),
+            ("Cancelados", lambda f:f["sat"]=="Cancelado"), ("Pendientes", lambda f:f["estado"] not in OK),
             ("Recuperados", lambda f:f["recuperado"])):
         hoja(nombre, list(CAMPOS.values()), ([Decimal(f[k]) if k in ("monto","total") and f[k] is not None
               else f[k] for k in CAMPOS] for f in filas if filtro(f)))

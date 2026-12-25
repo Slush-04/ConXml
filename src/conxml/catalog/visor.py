@@ -1,4 +1,5 @@
 """Consultas paginadas del visor: SQLite limita filas; Tk no consulta la BD."""
+from functools import lru_cache
 from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
@@ -14,7 +15,7 @@ from conxml.cfdi import catalogos
 TAM_PAGINA = 150
 CAMPOS_C = tuple(_COLUMNAS.split(', '))
 CAMPOS_P = ('id', 'comprobante_uuid', 'fecha_pago', 'forma_pago', 'moneda', 'monto',
-            'tipo_cambio', 'num_operacion', 'rfc_emisor_cta_ord', 'cta_ordenante', 'cta_beneficiario')
+            'tipo_cambio', 'num_operacion')
 CAMPOS_D = ('id', 'pago_id', 'uuid_doc', 'moneda', 'num_parcialidad', 'imp_saldo_ant',
             'imp_pagado', 'imp_saldo_insoluto', 'serie', 'folio')
 
@@ -87,6 +88,7 @@ class PaginaVisor:
     resumen: dict
     revision: tuple | None = None
     boveda: tuple[tuple[str, str, str], ...] = ()
+    vacias: frozenset[str] = frozenset()
 
 
 class _SumaDecimal:
@@ -101,20 +103,33 @@ class _SumaDecimal:
         return str(self.total)
 
 
+def resumen_moneda(n, monto, titulo, monedas):
+    """Los importes de un mismo indicador deben compartir unidad."""
+    if len(monedas) > 1:
+        return n, None, titulo
+    moneda = next(iter(monedas), '')
+    if moneda and moneda not in ('MXN', 'XXX'):
+        titulo += f' {moneda}'
+    return n, float(monto or 0), titulo
+
+
 class LectorVisor:
-    def __init__(self, catalogo: Catalogo, consulta: ConsultaVisor, cancelado: Event | None = None, *, cache=None):
+    def __init__(self, catalogo: Catalogo, consulta: ConsultaVisor, cancelado: Event | None = None, *, cache=None, seleccion_boveda=True):
+        self.seleccion_boveda = seleccion_boveda
         self.cat, self.conn, self.q = catalogo, catalogo.conn, consulta
         self.cancelado = cancelado or Event()
         self._cache_consultas = {} if cache is None else cache
         self.conn.row_factory = sqlite3.Row
         self.conn.set_progress_handler(lambda: int(self.cancelado.is_set()), 1000)
         self.conn.create_aggregate('cx_suma', 1, _SumaDecimal)
+        self.conn.create_function('cx_mxn', 3, formato.pesos)
         self.conn.create_function('cx_tipo', 1, lambda v: -1 if v is None or not str(v).strip() else (1 if numero(v) is not None else 0))
         self.conn.create_function('cx_orden', 1, lambda v: numero(v) if numero(v) is not None else str(v or '').strip().casefold())
         self.conn.create_function('cx_contiene', 2, lambda v, t: int(str(t).casefold() in str(v or '').casefold()))
         self.conn.create_function('cx_describir', 2, lambda nombre, valor: catalogos.describir(getattr(catalogos, nombre), valor))
         self._preparar_sql()
         self._cache_valores = {}
+        self._detalle_rep = lru_cache(maxsize=32)(formato.detalle_rep)
         self.conn.create_function('cx_columna', -1, self._columna_calculada)
 
     def comprobar(self):
@@ -142,11 +157,14 @@ class LectorVisor:
             'WHERE s.cliente=? AND EXISTS '
             '(SELECT 1 FROM comprobantes_clientes cc WHERE cc.uuid=c.uuid AND cc.cliente=?)'
         )
-        if q.rango_pago():
+        if not self.seleccion_boveda and q.cliente is None:
+            activos = 'SELECT * FROM comprobantes'
+            self.params = []
+        elif q.rango_pago() or not self.seleccion_boveda:
             activos = (f'SELECT {cols} FROM comprobantes_clientes s JOIN comprobantes c ON c.uuid=s.uuid '
                        'WHERE s.cliente=?')
             self.params.pop()
-        pagos_where, pagos_params = self.cat._filtros_pagos(q.cliente, True, **q.rango_pago())
+        pagos_where, pagos_params = self.cat._filtros_pagos(q.cliente, self.seleccion_boveda, **q.rango_pago())
         self.params += pagos_params
         self._cte_count = len(self.params)
         self.cte = ('WITH activos' + as_cte + '(' + activos + '), pagos_activos' + as_cte
@@ -174,8 +192,11 @@ class LectorVisor:
         if q.clave == 'facturas_ppd':
             self.extra = self._extras_ppd()
         elif q.clave == 'facturas_p':
-            self.extra = dict(num_pagos='(SELECT COUNT(*) FROM pagos_activos pp WHERE pp.comprobante_uuid=c.uuid)',
-                              monto_pagos="(SELECT COALESCE(SUM(CAST(pp.monto AS REAL)),0.0) FROM pagos_activos pp WHERE pp.comprobante_uuid=c.uuid)")
+            self.extra = dict(fechas_pago='(SELECT group_concat(pp.fecha_pago) FROM pagos_activos pp WHERE pp.comprobante_uuid=c.uuid)',
+                              num_pagos='(SELECT COUNT(*) FROM pagos_activos pp WHERE pp.comprobante_uuid=c.uuid)',
+                              monto_pagos="""(SELECT CASE WHEN COUNT(mxn)=COUNT(*) THEN cx_suma(mxn) END
+                                  FROM (SELECT cx_mxn(pp.monto,pp.moneda,pp.tipo_cambio) AS mxn
+                                        FROM pagos_activos pp WHERE pp.comprobante_uuid=c.uuid))""")
         elif q.clave == 'pagos':
             self.extra = dict(num_doctos='(SELECT COUNT(*) FROM doctos_relacionados dd WHERE dd.pago_id=p.id)')
         self.campos = [(f'{alias}.{c}', f'{alias}_{c}') for alias, cols in self.componentes for c in cols]
@@ -265,9 +286,11 @@ class LectorVisor:
         if self.q.clave in ('cfdi40', 'nomina'):
             return fn(c)
         if self.q.clave in ('conciliacion', 'doctos'):
-            return fn(c, p, d, f)
+            return fn(c, p, d, f, self._detalle_rep(c["ruta"], c["uuid"]))
         if self.q.clave == 'pagos':
-            return fn(c, p, extra)
+            return fn(c, p, extra, self._detalle_rep(c["ruta"], c["uuid"]))
+        if self.q.clave == 'facturas_p':
+            return fn(c, extra, self._detalle_rep(c["ruta"], c["uuid"]))
         return fn(c, extra)
 
     def pagina(self, indice=0, tamano=TAM_PAGINA, *, anterior: PaginaVisor | None = None):
@@ -293,6 +316,55 @@ class LectorVisor:
             self._cache_consultas[clave] = valor
         return self._cache_consultas[clave]
 
+    def _cursor_filas(self, limite='', params=()):
+        orden = self.estable
+        if self.q.orden:
+            expr = self.expresion(self.q.orden)
+            sentido = 'DESC' if self.q.descendente else 'ASC'
+            orden = f'cx_tipo({expr}) {sentido}, cx_orden({expr}) {sentido}, ' + orden
+        columnas = ','.join(f'{expr} AS {nombre}' for expr, nombre in self.campos)
+        cursor = self._ejecutar(self.cte + f'SELECT {self.identidad} AS identidad, {columnas} FROM '
+                               + self.relacion + ' WHERE ' + self.where + ' ORDER BY ' + orden + limite,
+                               [*self.params, *params])
+        return cursor
+
+    def columnas_vacias(self, pagina):
+        """La visibilidad depende del resultado filtrado completo, no del orden ni de la página."""
+        if not pagina.total:
+            return frozenset()
+
+        def detectar():
+            columnas = formato.COLUMNAS[self.q.clave]
+            pendientes = set(range(len(columnas)))
+
+            def revisar(valores):
+                pendientes.difference_update(
+                    i for i, valor in enumerate(valores)
+                    if valor is not None and (not isinstance(valor, str) or valor.strip())
+                )
+
+            for _, valores, _ in pagina.filas:
+                revisar(valores)
+            if pendientes and pagina.total > len(pagina.filas):
+                campos = ','.join(f'{expr} AS {nombre}' for expr, nombre in self.campos)
+                sql = f'SELECT {self.identidad} AS identidad, {campos} FROM {self.relacion} WHERE {self.where}'
+                vistos = {i for i, _, _ in pagina.filas}
+                for raw in self._ejecutar(self.cte + sql, self.params):
+                    self.comprobar()
+                    if str(raw['identidad']) not in vistos:
+                        revisar(self._formatear(raw))
+                    if not pendientes:
+                        break
+            return frozenset(columnas[i] for i in pendientes)
+
+        alcance = replace(self.q, orden=None, descendente=False)
+        return self._calculo(('vacias', pagina.revision, alcance), detectar, pagina.revision)
+
+    def filas_reporte(self):
+        # Compartir filtros, orden y cálculo con la tabla sin cargar páginas ni resúmenes.
+        for raw in self._cursor_filas():
+            yield raw['c_cliente'], self._formatear(raw)
+
     def _pagina(self, indice, tamano, anterior):
         revision = self.cat.revision_datos()
         reutilizable = revision is not None and anterior and anterior.revision == revision and anterior.consulta == self.q
@@ -303,15 +375,7 @@ class LectorVisor:
                                   self.params).fetchone()[0], revision,
         )
         indice = min(indice, max(0, (total - 1) // tamano))
-        orden = self.estable
-        if self.q.orden:
-            expr = self.expresion(self.q.orden)
-            sentido = 'DESC' if self.q.descendente else 'ASC'
-            orden = f'cx_tipo({expr}) {sentido}, cx_orden({expr}) {sentido}, ' + orden
-        columnas = ','.join(f'{expr} AS {nombre}' for expr, nombre in self.campos)
-        cursor = self._ejecutar(self.cte + f'SELECT {self.identidad} AS identidad, {columnas} FROM '
-                               + self.relacion + ' WHERE ' + self.where + ' ORDER BY ' + orden + ' LIMIT ? OFFSET ?',
-                               [*self.params, tamano, indice * tamano])
+        cursor = self._cursor_filas(' LIMIT ? OFFSET ?', (tamano, indice * tamano))
         filas = []
         for i, raw in enumerate(cursor):
             self.comprobar()
@@ -396,17 +460,18 @@ class LectorVisor:
         cte = self.cte + ', comprobantes_resumen AS (SELECT c.* FROM activos c' + alcance + ') '
         resultados = {}
         def indicador(clave, titulo, sql):
-            n, monto = self._ejecutar(cte + sql, params).fetchone()
-            resultados[clave] = (n, float(monto or 0), titulo)
-        indicador('fact_ppd', 'Facturas PPD', "SELECT COUNT(*),cx_suma(total) FROM comprobantes_resumen WHERE tipo_comprobante IN ('I','E') AND metodo_pago='PPD'")
-        indicador('fact_p', 'Facturas P', "SELECT COUNT(*),cx_suma(total) FROM comprobantes_resumen WHERE tipo_comprobante='P'")
-        indicador('pagos', 'Pagos', 'SELECT COUNT(*),cx_suma(monto) FROM pagos_activos')
-        indicador('doctos', 'Doctos Relacionados', 'SELECT COUNT(*),cx_suma(d.imp_pagado) FROM doctos_relacionados d JOIN pagos_activos p ON p.id=d.pago_id')
+            n, monto, monedas = self._ejecutar(cte + sql, params).fetchone()
+            resultados[clave] = resumen_moneda(n, monto, titulo, (monedas or '').split(','))
+        indicador('fact_ppd', 'Facturas PPD', "SELECT COUNT(*),cx_suma(total),group_concat(DISTINCT moneda) FROM comprobantes_resumen WHERE tipo_comprobante IN ('I','E') AND metodo_pago='PPD'")
+        indicador('fact_p', 'Facturas P', "SELECT COUNT(*),cx_suma(total),group_concat(DISTINCT moneda) FROM comprobantes_resumen WHERE tipo_comprobante='P'")
+        indicador('pagos', 'Pagos', 'SELECT COUNT(*),cx_suma(monto),group_concat(DISTINCT moneda) FROM pagos_activos')
+        indicador('doctos', 'Doctos Relacionados', 'SELECT COUNT(*),cx_suma(d.imp_pagado),group_concat(DISTINCT d.moneda) FROM doctos_relacionados d JOIN pagos_activos p ON p.id=d.pago_id')
         extras = self._extras_ppd()
         estado = f"CASE WHEN {extras['num_doctos']}=0 THEN 'no_pagadas' WHEN COALESCE({extras['saldo_ultimo']},0)<=0.01 THEN 'tot_pagadas' ELSE 'parc_pagadas' END"
-        grupos = self._ejecutar(cte + f'SELECT {estado},COUNT(*),cx_suma(c.total) FROM comprobantes_resumen c '
+        grupos = self._ejecutar(cte + f'SELECT {estado},COUNT(*),cx_suma(c.total),group_concat(DISTINCT c.moneda) FROM comprobantes_resumen c '
                                "WHERE c.tipo_comprobante IN ('I','E') AND c.metodo_pago='PPD' GROUP BY 1", params)
-        por_estado = {k: (n, float(m or 0)) for k, n, m in grupos}
+        por_estado = {k: (n, m, (monedas or '').split(',')) for k, n, m, monedas in grupos}
         for clave, titulo in (('no_pagadas', 'No pagadas'), ('tot_pagadas', 'Totalmente pagadas'), ('parc_pagadas', 'Parcialmente pagadas')):
-            resultados[clave] = (*por_estado.get(clave, (0, 0.0)), titulo)
+            n, monto, monedas = por_estado.get(clave, (0, 0.0, []))
+            resultados[clave] = resumen_moneda(n, monto, titulo, monedas)
         return resultados

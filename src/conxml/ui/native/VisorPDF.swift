@@ -7,7 +7,11 @@ final class Visor: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let pdf = PDFView()
     var ventana: NSWindow!
     let indice = NSTextField(labelWithString: "")
-    var ajusteAutomatico = true
+    enum Ajuste { case pagina, ancho, manual }
+    var modo: Ajuste = .pagina
+    let porcentaje = NSTextField(labelWithString: "")
+    lazy var atras = boton("Anterior", #selector(anterior))
+    lazy var adelante = boton("Siguiente", #selector(siguiente))
 
     init(url: URL, documento: PDFDocument) {
         self.url = url
@@ -30,9 +34,13 @@ final class Visor: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let contenido = ventana.contentView!
         let espacio = NSView()
         espacio.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let barra = NSStackView(views: [boton("Anterior", #selector(anterior)), indice,
-            boton("Siguiente", #selector(siguiente)), boton("−", #selector(reducir)),
-            boton("+", #selector(ampliar)), boton("Ajustar página", #selector(ajustar)), espacio,
+        porcentaje.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        porcentaje.alignment = .center
+        porcentaje.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        let barra = NSStackView(views: [atras, indice,
+            adelante, boton("−", #selector(reducir)), porcentaje,
+            boton("+", #selector(ampliar)), boton("Ajustar página", #selector(ajustar)),
+            boton("Ajustar ancho", #selector(ajustarAncho)), espacio,
             boton("Guardar PDF…", #selector(guardar))])
         barra.orientation = .horizontal
         barra.spacing = 8
@@ -55,6 +63,7 @@ final class Visor: NSObject, NSApplicationDelegate, NSWindowDelegate {
         pdf.minScaleFactor = 0.05
         pdf.maxScaleFactor = 8
         NotificationCenter.default.addObserver(self, selector: #selector(actualizar), name: .PDFViewPageChanged, object: pdf)
+        NotificationCenter.default.addObserver(self, selector: #selector(actualizarEscala), name: .PDFViewScaleChanged, object: pdf)
         actualizar()
         ventana.center()
         ventana.makeKeyAndOrderFront(nil)
@@ -68,21 +77,30 @@ final class Visor: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func actualizar() {
         let pagina = pdf.currentPage.map { documento.index(for: $0) + 1 } ?? 1
         indice.stringValue = "Página \(pagina) de \(documento.pageCount)"
-        if ajusteAutomatico && ventana != nil { ajustar() }
+        atras.isEnabled = pagina > 1
+        adelante.isEnabled = pagina < documento.pageCount
+        aplicarAjuste()
+    }
+    @objc func actualizarEscala() {
+        porcentaje.stringValue = "\(Int((pdf.scaleFactor * 100).rounded()))%"
     }
     @objc func anterior() { pdf.goToPreviousPage(nil) }
     @objc func siguiente() { pdf.goToNextPage(nil) }
-    @objc func ampliar() { ajusteAutomatico = false; pdf.autoScales = false; pdf.zoomIn(nil) }
-    @objc func reducir() { ajusteAutomatico = false; pdf.autoScales = false; pdf.zoomOut(nil) }
-    @objc func ajustar() {
-        ajusteAutomatico = true
-        pdf.autoScales = true
-        ventana.contentView?.layoutSubtreeIfNeeded()
-        let escala = pdf.scaleFactorForSizeToFit
-        if escala > 0 { pdf.scaleFactor = escala }
+    @objc func ampliar() { modo = .manual; pdf.autoScales = false; pdf.zoomIn(nil) }
+    @objc func reducir() { modo = .manual; pdf.autoScales = false; pdf.zoomOut(nil) }
+    @objc func ajustar() { modo = .pagina; aplicarAjuste() }
+    @objc func ajustarAncho() { modo = .ancho; aplicarAjuste() }
+
+    func aplicarAjuste() {
+        guard modo != .manual, let pagina = pdf.currentPage else { return }
+        pdf.autoScales = modo == .pagina
+        let ancho = pagina.bounds(for: pdf.displayBox).width
+        let escala = modo == .pagina ? pdf.scaleFactorForSizeToFit : (pdf.bounds.width - 32) / max(1, ancho)
+        if escala > 0 { pdf.scaleFactor = min(pdf.maxScaleFactor, max(pdf.minScaleFactor, escala)) }
+        actualizarEscala()
     }
     func windowDidResize(_ notification: Notification) {
-        if ajusteAutomatico { ajustar() }
+        aplicarAjuste()
     }
     @objc func guardar() {
         let panel = NSSavePanel()

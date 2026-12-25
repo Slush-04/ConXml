@@ -167,3 +167,121 @@ def test_lectura_no_escribe_migraciones_ni_permite_modificar_datos(catalogo):
 def test_no_admite_columnas_de_orden_ajenas_al_visor():
     with pytest.raises(ValueError):
         ConsultaVisor('A', 'cfdi40', orden='total; DROP TABLE comprobantes')
+
+
+def test_columnas_complementos_y_conversion_por_aplicacion(tmp_path):
+    with Catalogo(tmp_path / 'visor.db') as cat:
+        cat.crear_cliente("A", "A", "EKU9003173C9")
+        res = importar_carpeta(cat, FIXTURES, 'A')
+        cat.guardar_seleccion_boveda('A', res.uuids)
+
+        def filas(vista, orden):
+            modo = 'nomina' if vista == 'nomina' else 'pagos'
+            pagina = LectorVisor(cat, ConsultaVisor('A', modo, vista, orden=orden)).pagina()
+            return [dict(zip(filas_visor.COLUMNAS[vista], fila, strict=True)) for _, fila, _ in pagina.filas]
+
+        resumen = LectorVisor(cat, ConsultaVisor('A', 'pagos', 'pagos')).pagina().resumen
+        assert resumen['pagos'][1] is None and resumen['doctos'][1] is None
+        nom, = filas('nomina', 'neto')
+        assert not {'conceptos_percepciones', 'nss', 'subtotal', 'descuento'} & nom.keys()
+        assert nom['num_empleado'] == '07' and nom['departamento'] == 'Administración'
+        assert nom['subtotal_nomina'] == 5434.44 and nom['otros_sin_subsidio'] == 0
+        assert nom['total_gravado'] == 4961.88 and nom['total_exento'] == 472.56
+        assert nom['subsidio_pagado'] == nom['total_otros_pagos'] == 0
+        assert nom['subsidio_causado'] == 264.30
+        assert (nom['isr_ret'], nom['seguridad_social'], nom['neto'], nom['diferencia']) == (98.42, 100, 5236.02, -198.42)
+        for vista in ('conciliacion', 'doctos'):
+            usd = [f for f in filas(vista, 'aplicado_mxn') if f['moneda_dr'] == 'USD']
+            assert [f['aplicado_mxn'] for f in usd] == [1750, 3500]
+            assert all(f['equivalencia_dr'] == 1 and f['diferencia'] == 0 for f in usd)
+        assert [f['monto_mxn'] for f in filas('pagos', 'monto_mxn')] == [1160, 5250, 20000]
+        assert [f['monto_pagos'] for f in filas('facturas_p', 'monto_pagos')] == [1160, 25250]
+        assert filas_visor.pesos('300', 'USD', None) is None
+
+
+def test_impuestos_dr_y_equivalencia_con_xml_opcional(tmp_path):
+    origen = tmp_path / 'xml'
+    origen.mkdir()
+    ruta = origen / 'rep.xml'
+    xml = (FIXTURES / 'pago_rep_basico.xml').read_text()
+    ruta.write_text(xml.replace('MonedaP="MXN" Monto="1160.00"', 'MonedaP="USD" TipoCambioP="20" Monto="58"')
+                    .replace('ImpSaldoInsoluto="0.00"/>', '''ImpSaldoInsoluto="0.00" EquivalenciaDR="20" ObjetoImpDR="02">
+                       <pago20:ImpuestosDR><pago20:TrasladosDR>
+                         <pago20:TrasladoDR BaseDR="1000" TasaOCuotaDR="0.160000" ImpuestoDR="002" ImporteDR="160"/>
+                       </pago20:TrasladosDR></pago20:ImpuestosDR>
+                     </pago20:DoctoRelacionado>'''))
+    with Catalogo(tmp_path / 'visor.db') as cat:
+        cat.crear_cliente('A', 'A', 'EKU9003173C9')
+        res = importar_carpeta(cat, origen, 'A')
+        cat.guardar_seleccion_boveda('A', res.uuids)
+
+        def fila():
+            pagina = LectorVisor(cat, ConsultaVisor('A', 'pagos', 'conciliacion', orden='iva_dr')).pagina()
+            return dict(zip(filas_visor.COLUMNAS['conciliacion'], pagina.filas[0][1], strict=True))
+
+        doc = fila()
+        assert (doc['base_iva_dr'], doc['iva_dr'], doc['objeto_imp_dr']) == (1000, 160, '02')
+        assert (doc['base_16'], doc['iva_16'], doc['antes_impuestos']) == (1000, 160, 1000)
+        assert doc['aplicado_mxn'] == 1160 and 'monto' not in doc
+        ruta.unlink()
+        doc = fila()
+        assert doc['pagado'] == 1160 and doc['iva_dr'] is None and doc['aplicado_mxn'] is None
+
+
+def test_desglose_rep_en_pesos_respeta_periodo(tmp_path):
+    origen = tmp_path / 'xml'
+    origen.mkdir()
+    xml = (FIXTURES / 'pago_rep_multiple.xml').read_text().replace('2024-03-15T11:45', '2024-04-15T11:45')
+    detalle = """<pago20:ImpuestosP><pago20:TrasladosP>
+        <pago20:TrasladoP BaseP="250" ImpuestoP="002" TasaOCuotaP="0.16" ImporteP="40"/>
+        <pago20:TrasladoP BaseP="10" ImpuestoP="002" TipoFactorP="Exento"/>
+        </pago20:TrasladosP></pago20:ImpuestosP>"""
+    (origen / 'rep.xml').write_text(xml.replace('</pago20:Pago>', detalle + '</pago20:Pago>', 1))
+    with Catalogo(tmp_path / 'visor.db') as cat:
+        cat.crear_cliente('A', 'A', 'EKU9003173C9')
+        res = importar_carpeta(cat, origen, 'A')
+        cat.guardar_seleccion_boveda('A', res.uuids)
+        for vista, factor in [('pagos', 1), ('facturas_p', 17.5)]:
+            q = ConsultaVisor('A', 'pagos', vista, criterio='Fecha', desde='2024-03-01',
+                              hasta='2024-03-31', orden='iva_16')
+            fila, = LectorVisor(cat, q).pagina().filas
+            datos = dict(zip(filas_visor.COLUMNAS[vista], fila[1], strict=True))
+            assert datos['base_16'] == 250 * factor
+            assert datos['iva_exento'] == 10 * factor
+            assert datos['iva_16'] == 40 * factor
+            assert datos['antes_impuestos'] == 260 * factor
+
+
+def test_columnas_vacias_revisa_otras_paginas_y_respeta_cero(tmp_path):
+    with Catalogo(tmp_path / 'columnas.db') as cat:
+        poblar(cat, 3)
+        cat.conn.execute("UPDATE comprobantes SET conceptos='  ', descuento=NULL")
+        cat.conn.execute("UPDATE comprobantes SET descuento='0' WHERE uuid='U-00001'")
+        lector = LectorVisor(cat, ConsultaVisor('A', 'cfdi40'))
+        pagina = lector.pagina(tamano=1)
+        vacias = lector.columnas_vacias(pagina)
+        assert 'conceptos' in vacias and 'descuento' not in vacias
+        filtro = ConsultaVisor('A', 'cfdi40', criterio='UUID', texto='U-00000')
+        lector = LectorVisor(cat, filtro)
+        assert 'descuento' in lector.columnas_vacias(lector.pagina())
+
+
+def test_impuestos_locales_netos_y_columnas_facturas(tmp_path):
+    from conxml.ui.pantalla_admin import _COLUMNAS_CFDI40
+    claves = filas_visor.COLUMNAS['cfdi40']
+    assert claves == tuple(k for k, _, _ in _COLUMNAS_CFDI40)
+    assert not {'ruta', 'no_cert_emisor', 'no_cert_sat'} & set(claves)
+    origen = tmp_path / 'xml'
+    origen.mkdir()
+    xml = (FIXTURES / 'ingreso_iva.xml').read_text()
+    (origen / 'local.xml').write_text(xml.replace('<cfdi:Complemento>', '''<cfdi:Complemento>
+        <implocal:ImpuestosLocales xmlns:implocal="http://www.sat.gob.mx/implocal"
+            version="1.0" TotaldeTraslados="35.50" TotaldeRetenciones="10.25"/>'''))
+    with Catalogo(tmp_path / 'local.db') as cat:
+        cat.crear_cliente('A', 'A', 'EKU9003173C9')
+        res = importar_carpeta(cat, origen, 'A')
+        cat.guardar_seleccion_boveda('A', res.uuids)
+        lector = LectorVisor(cat, ConsultaVisor('A', 'cfdi40', orden='impuestos_locales'))
+        pagina = lector.pagina()
+        assert pagina.filas[0][1][claves.index('impuestos_locales')] == 25.25
+        assert 'impuestos_locales' not in lector.columnas_vacias(pagina)

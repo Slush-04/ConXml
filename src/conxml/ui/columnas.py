@@ -1,7 +1,7 @@
 """Visibilidad de columnas por tabla: preferencias persistentes + diálogo.
 
 Componente reutilizable para ocultar/mostrar columnas de cualquier
-``ttk.Treeview`` de la aplicación. La guía para replicarlo en tablas nuevas
+``TablaVisor`` de la aplicación. La guía para replicarlo en tablas nuevas
 vive en ``docs/configuraciones/columnas-visibles-en-tablas.md``.
 
 Uso típico dentro de una pantalla::
@@ -33,37 +33,42 @@ def _carpeta(base: Path | None = None) -> Path:
     return (base or Config().base) / "configuraciones"
 
 
-def cargar_ocultas(clave: str, base: Path | None = None) -> list[str]:
-    """Devuelve la lista de columnas ocultas guardadas para ``clave``."""
+def _preferencias(clave, base=None):
     ruta = _carpeta(base) / f"columnas_{clave}.json"
     if not ruta.is_file():
-        return []
+        return {}
     try:
         datos = json.loads(ruta.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return []
-    ocultas = datos.get("ocultas", []) if isinstance(datos, dict) else []
+        return {}
+    return datos if isinstance(datos, dict) else {}
+
+
+def cargar_ocultas(clave: str, base: Path | None = None) -> list[str]:
+    ocultas = _preferencias(clave, base).get("ocultas") or []
     return [c for c in ocultas if isinstance(c, str)]
 
 
-def guardar_ocultas(clave: str, ocultas: list[str], base: Path | None = None) -> None:
+def guardar_ocultas(clave: str, ocultas: list[str], base: Path | None = None, *, ocultar_vacias=True) -> None:
     """Persiste la lista de columnas ocultas para ``clave``."""
     ruta = _carpeta(base) / f"columnas_{clave}.json"
     ruta.parent.mkdir(parents=True, exist_ok=True)
     ruta.write_text(
-        json.dumps({"ocultas": sorted(ocultas)}, ensure_ascii=False, indent=2),
+        json.dumps({"ocultas": sorted(ocultas), "ocultar_vacias": ocultar_vacias}, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
 
 class GestorColumnas:
-    """Controla qué columnas de un Treeview se muestran y persiste la elección."""
+    """Controla qué columnas de una TablaVisor se muestran y persiste la elección."""
 
     def __init__(self, tabla, clave: str, cols_def: ColumnasDef, titulo: str = "") -> None:
         self._tabla = tabla
         self._clave = clave
         self._titulo = titulo or clave
         self._cols_def = list(cols_def)
+        self.ocultar_vacias = _preferencias(clave).get("ocultar_vacias", True)
+        self._vacias = frozenset()
         self._orden = [c[0] for c in cols_def]
         permitidas = set(self._orden)
         self._ocultas = [c for c in cargar_ocultas(clave) if c in permitidas]
@@ -72,24 +77,31 @@ class GestorColumnas:
     def ocultas(self) -> list[str]:
         return list(self._ocultas)
 
+    def actualizar_vacias(self, vacias):
+        self._vacias = vacias
+        self.aplicar()
+
     def aplicar(self) -> None:
         visibles = [c for c in self._orden if c not in self._ocultas]
-        self._tabla.configure(displaycolumns=visibles if visibles else "#all")
+        if self.ocultar_vacias:
+            visibles = [c for c in visibles if c not in self._vacias] or visibles
+        self._tabla.configure(displaycolumns=visibles or "#all")
 
     def _fijar_ocultas(self, ocultas: list[str]) -> None:
         self._ocultas = ocultas
-        guardar_ocultas(self._clave, ocultas)
+        guardar_ocultas(self._clave, ocultas, ocultar_vacias=self.ocultar_vacias)
         self.aplicar()
 
     def abrir_dialogo(self, parent, al_aplicar=None) -> None:
         """Abre el diálogo modal; al aceptar persiste y aplica la selección."""
 
-        def aceptar(ocultas: list[str]) -> None:
+        def aceptar(ocultas: list[str], ocultar_vacias: bool) -> None:
+            self.ocultar_vacias = ocultar_vacias
             self._fijar_ocultas(ocultas)
             if al_aplicar is not None:
                 al_aplicar()
 
-        DialogoColumnas(parent, self._titulo, self._cols_def, self._ocultas, aceptar)
+        DialogoColumnas(parent, self._titulo, self._cols_def, self._ocultas, aceptar, self.ocultar_vacias)
 
 
 class DialogoColumnas(ctk.CTkToplevel):
@@ -102,6 +114,7 @@ class DialogoColumnas(ctk.CTkToplevel):
         cols_def: ColumnasDef,
         ocultas: list[str],
         al_aceptar,
+        ocultar_vacias=True,
     ) -> None:
         super().__init__(parent)
         self.title(f"Columnas visibles — {titulo}")
@@ -119,6 +132,13 @@ class DialogoColumnas(ctk.CTkToplevel):
             self, text="Selecciona las columnas que quieres ver",
             text_color=th.TEXTO, font=(th.FUENTE, th.TAM_H3, "bold"),
         ).pack(anchor="w", padx=16, pady=(16, 4))
+
+        self._automatico = ctk.BooleanVar(value=ocultar_vacias)
+        ctk.CTkCheckBox(
+            self, text="Ocultar columnas sin información", variable=self._automatico,
+            fg_color=th.PRIMARIO, hover_color=th.PRIMARIO_HOVER,
+            border_color=th.BORDE_CASILLA, text_color=th.TEXTO,
+        ).pack(anchor="w", padx=16, pady=8)
 
         marco = PaginaDesplazable(self, fg_color=th.FONDO_TARJETA)
         marco.pack(fill="both", expand=True, padx=16, pady=8)
@@ -157,5 +177,5 @@ class DialogoColumnas(ctk.CTkToplevel):
                 parent=self,
             )
             return
-        self._al_aceptar(ocultas)
+        self._al_aceptar(ocultas, self._automatico.get())
         self.destroy()

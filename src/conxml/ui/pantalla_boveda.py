@@ -118,24 +118,13 @@ class PantallaBoveda(ctk.CTkFrame):
         self._tabla = TablaVisor(marco, columns=("direccion", "anio", "mes", "archivo"),
                                  paginacion_automatica=True)
         for clave, titulo, ancho in (("direccion", "Tipo", 100), ("anio", "Año", 70), ("mes", "Mes", 120), ("archivo", "Archivo XML", 280)):
-            self._tabla.heading(clave, text=titulo); self._tabla.column(clave, width=ancho, anchor="w")
-        self._tabla.sheet.set_options(empty_horizontal=0)
-        self._tabla.sheet.MT.bind("<Configure>", self._ajustar_archivo, add="+")
+            self._tabla.heading(clave, text=titulo); self._tabla.column(clave, width=ancho)
         self._tabla.grid(row=0, column=0, sticky="nsew")
         self._vacio = ctk.CTkLabel(marco, text="Elige una carpeta o un periodo para ver sus XML.",
                                   text_color=th.TEXTO_SECUNDARIO, fg_color=th.FONDO_TARJETA)
         self._vacio.place(relx=.5, rely=.5, anchor="center")
         self._resumen = ResumenOperacion(contenedor); self._resumen.grid(row=4, column=0, sticky="ew", pady=(12, 0))
         self._detalles_usados = False; self.al_alternar_detalles(self.app.detalles_visibles)
-
-    def _ajustar_archivo(self, evento):
-        posiciones = self._tabla.sheet.MT.col_positions
-        if len(posiciones) != 5:
-            return
-        ancho_actual = posiciones[-1] - posiciones[-2]
-        if ancho_actual == self._tabla.column("archivo", "width"):
-            ancho = max(280, evento.width - posiciones[-2] - 2)
-            self._tabla.ajustar_anchos({"archivo": ancho})
 
     def aplicar_modo_compacto(self, ancho_compacto: bool, alto_compacto: bool) -> None:
         self._contenedor.pack_configure(padx=8 if (ancho_compacto or alto_compacto) else 16, pady=8 if (ancho_compacto or alto_compacto) else 16)
@@ -299,7 +288,7 @@ class PantallaBoveda(ctk.CTkFrame):
             "1. Pulsa Examinar y elige cualquier carpeta que contenga archivos XML.",
             "2. Para la Bóveda, selecciona Emitidos o Recibidos; después elige el año y uno o varios meses.",
             "3. Revisa la lista de XML que corresponde a tu selección.",
-            "4. Pulsa Cargar selección: los XML pasarán a XML 4.0, pagos o nómina según su tipo.",
+            "4. Pulsa Cargar selección: los XML pasarán a Facturas XML 4.0, Pagos-PPD o Nóminas según su tipo.",
         )
         tarjeta = PanelCard(contenido)
         tarjeta.pack(fill="x", pady=(0, 16))
@@ -567,7 +556,7 @@ class PantallaBoveda(ctk.CTkFrame):
                 visor._cliente_cargado = resultado.cliente
                 visor._limpiar_filtros()
         hay_visibles = bool(resultado.uuids)
-        self._resumen.mostrar("Selección cargada" if hay_visibles else "No se cargaron comprobantes visibles", tono="rojo" if resultado.errores else "verde", detalle=f"Procesados: {resultado.procesados} | Insertados: {resultado.insertados} | Ya existentes: {resultado.omitidos} | Vinculados al cliente: {resultado.asociados} | Errores: {resultado.errores}. Abre XML 4.0, pagos o nómina para verlos.")
+        self._resumen.mostrar("Selección cargada" if hay_visibles else "No se cargaron comprobantes visibles", tono="rojo" if resultado.errores else "verde", detalle=f"Procesados: {resultado.procesados} | Insertados: {resultado.insertados} | Ya existentes: {resultado.omitidos} | Vinculados al cliente: {resultado.asociados} | Errores: {resultado.errores}. Abre Facturas XML 4.0, Pagos-PPD o Nóminas para verlos.")
 
         if resultado.detalle_errores:
             for detalle in resultado.detalle_errores[:10]:

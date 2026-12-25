@@ -147,6 +147,13 @@ CREATE TABLE IF NOT EXISTS solicitudes_descarga (
     actualizada_en TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS sat_periodos_rep (
+    id_sat TEXT PRIMARY KEY,
+    clase TEXT NOT NULL,
+    desde TEXT NOT NULL,
+    hasta TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sat_ejecuciones_periodicas (
     cliente TEXT NOT NULL,
     tarea TEXT NOT NULL,
@@ -532,7 +539,9 @@ class Catalogo:
     def solicitudes_descarga_cliente(self, cliente: str) -> list[sqlite3.Row]:
         self.conn.row_factory = sqlite3.Row
         return self.conn.execute(
-            "SELECT * FROM solicitudes_descarga WHERE cliente = ? ORDER BY creada_en DESC, id DESC",
+            """SELECT s.*, p.clase, p.desde AS desde_pago, p.hasta AS hasta_pago
+               FROM solicitudes_descarga s LEFT JOIN sat_periodos_rep p USING(id_sat)
+               WHERE s.cliente = ? ORDER BY s.creada_en DESC, s.id DESC""",
             (cliente,),
         ).fetchall()
 

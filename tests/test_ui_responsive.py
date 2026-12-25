@@ -175,8 +175,9 @@ def test_sidebar_compacto_y_recuperacion(tmp_path, monkeypatch):
         assert app.sidebar_compacto is True
         assert app.ancho_sidebar == resp.ANCHO_SIDEBAR_COMPACTO
         assert app._btn_sidebar.winfo_x() + app._btn_sidebar.winfo_width() <= app._cabecera_lateral.winfo_width()
-        assert app._botones["admin40"].cget("text") == "XML 4.0"
-        assert app._botones["pagos"].cget("text") == "Pagos"
+        assert app._botones["admin40"].cget("text").split() == ["Facturas", "XML", "4.0"]
+        assert app._botones["pagos"].cget("text") == "Pagos-PPD"
+        assert app._botones["nomina"].cget("text") == "Nóminas"
         # Etiquetas breves legibles, no solo emojis.
         for clave in ("resumen", "admin40", "pagos", "nomina", "ajustes"):
             texto = app._botones[clave].cget("text")
@@ -200,6 +201,7 @@ def test_sidebar_compacto_y_recuperacion(tmp_path, monkeypatch):
 @pytest.mark.skipif(_ESCRITORIO_WINDOWS_CI, reason="El escritorio virtual de CI no admite la geometría física; validar en una pantalla Windows local.")
 @pytest.mark.skipif(_ESCRITORIO_WINDOWS_CI, reason="El escritorio virtual de CI no admite la geometría física; validar en una pantalla Windows local.")
 def test_sidebar_se_puede_ocultar_y_recuperar(tmp_path, monkeypatch):
+    monkeypatch.setattr("conxml.ui.actualizaciones.Actualizaciones.check", lambda *_: None)
     raiz, app = _crear_app(tmp_path, monkeypatch)
     try:
         app.navegar("admin40")
@@ -211,18 +213,36 @@ def test_sidebar_se_puede_ocultar_y_recuperar(tmp_path, monkeypatch):
         assert app.sidebar_visible is True
         assert app._panel_lateral.winfo_manager() == "grid"
 
-        app.alternar_sidebar()
+        menu = app._btn_sidebar.cget("image")
+        app._alternar_grupo("servicios")
+        app._btn_sidebar.invoke()
         raiz.update()
-        assert app.sidebar_visible is False
-        assert app._panel_lateral.winfo_manager() == ""
-        assert app._btn_sidebar.winfo_viewable() == 1
-        assert app._cabecera_lateral.winfo_viewable() == 1
+        assert not app.sidebar_visible
+        assert app._panel_lateral.winfo_viewable()
+        assert app._btn_sidebar.cget("image") is app._logo_lateral is not None
         assert app._contenido.winfo_width() > ancho_con_sidebar
-
-        app.alternar_sidebar()
+        assert app._panel_lateral.winfo_width() <= 70
+        assert not app.actualizaciones.button.winfo_viewable()
+        app.aplicar_responsive(1450, 900)
+        app.avisos_fiscales["cotejo"] = 3
+        app.actualizar_avisos_fiscales()
         raiz.update()
-        assert app.sidebar_visible is True
-        assert app._panel_lateral.winfo_manager() == "grid"
+        for boton in app._botones.values():
+            assert boton.winfo_viewable() and boton.winfo_width() >= 28
+            assert not boton.cget("text") and boton.cget("image")
+        app._mostrar_ayuda_nav("cotejo")
+        assert app._ayuda_nav.cget("text") == "Conciliación SAT (3)"
+        app._botones["resumen"].invoke()
+        raiz.update()
+        assert app._clave_pantalla == "resumen" and not app.sidebar_visible
+        app.avisos_fiscales["cotejo"] = 3
+        app._btn_sidebar.invoke()
+        raiz.update()
+        assert app.sidebar_visible
+        assert app._btn_sidebar.cget("image") is menu
+        assert not app.actualizaciones.button.winfo_viewable()
+        assert not app._botones["opinion"].winfo_viewable()
+        assert app._botones["cotejo"].cget("text") == "Conciliación SAT (3)"
     finally:
         _destruir(raiz)
 

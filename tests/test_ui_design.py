@@ -138,11 +138,13 @@ def test_calendarios_sat_seleccionan_fechas_independientes(interfaz):
     assert pantalla._emitidos_hasta.get() == "10/12/2026"
     pantalla._ampliar_pagos.set(True)
     pantalla._alternar_ampliacion_pagos()
-    assert pantalla._tipo.get() == "Pago"
+    assert pantalla._tipo.get() == "Todos"
+    pantalla._tipo.set("Ingreso")
     assert pantalla._panel_ampliar_pagos.winfo_manager() == "grid"
     pantalla._ampliar_pagos.set(False)
     pantalla._alternar_ampliacion_pagos()
     assert not pantalla._panel_ampliar_pagos.winfo_manager()
+    assert pantalla._tipo.get() == "Ingreso"
 
 
 def test_solicitud_sat_convierte_fechas_con_barras_y_rechaza_invalidas(interfaz, monkeypatch):
@@ -152,8 +154,10 @@ def test_solicitud_sat_convierte_fechas_con_barras_y_rechaza_invalidas(interfaz,
     avisos, filtros = [], []
     monkeypatch.setattr("conxml.ui.pantalla_descargas.messagebox.showerror", lambda *args, **kw: avisos.append(args))
     monkeypatch.setattr(pantalla, "_credenciales", lambda: ("cer-prueba", "key-prueba", "prueba"))
-    monkeypatch.setattr(pantalla, "_presentar_solicitud", lambda cliente, filtro, r, fiel: filtros.append(filtro))
-    monkeypatch.setattr(app, "ejecutar", lambda fn, callback, *a, **kw: callback((None, None)))
+    monkeypatch.setattr(pantalla, "_presentar_solicitud", lambda cliente, plan, fiel: filtros.append(plan.principal))
+    monkeypatch.setattr("conxml.ui.pantalla_descargas.CredencialEFirma.cargar", lambda *args: None)
+    monkeypatch.setattr("conxml.ui.pantalla_descargas.enviar", lambda *args: None)
+    monkeypatch.setattr(app, "ejecutar", lambda fn, callback, *a, **kw: callback(fn()))
     pantalla._desde.set("01/09/2026")
     pantalla._hasta.set("07/10/2026")
     pantalla._solicitar()
@@ -167,3 +171,85 @@ def test_solicitud_sat_convierte_fechas_con_barras_y_rechaza_invalidas(interfaz,
     pantalla._solicitar()
     assert "rango válido" in avisos[-1][1]
     assert len(filtros) == 1
+
+
+def test_descarga_con_rep_distingue_folios_y_no_repite_envios(interfaz, monkeypatch):
+    from types import SimpleNamespace
+    from conxml.sat.descarga_masiva import RespuestaSAT
+
+    root, app = interfaz
+    panel = app._pantallas["descargas"]
+    envios, firmas = [], []
+
+    def solicitar(filtro):
+        envios.append(filtro)
+        return RespuestaSAT(id_solicitud=f"folio-{len(envios)}", cod_estatus="5000")
+
+    monkeypatch.setattr(panel, "_credenciales", lambda: ("cer", "key", "clave"))
+    monkeypatch.setattr(panel, "_guardar_firma", firmas.append)
+    monkeypatch.setattr("conxml.ui.pantalla_descargas.CredencialEFirma.cargar", lambda *args: "firma")
+    monkeypatch.setattr("conxml.ui.pantalla_descargas.ClienteDescargaSAT",
+                        lambda fiel: SimpleNamespace(solicitar=solicitar, cerrar=lambda: None))
+    monkeypatch.setattr(app, "ejecutar", lambda fn, callback, *args, **kw: callback(fn()))
+    panel._desde.set("01/11/2026")
+    panel._hasta.set("30/11/2026")
+    panel._ampliar_pagos.set(True)
+    panel._alternar_ampliacion_pagos()
+    panel._emitidos_hasta.set("23/12/2026")
+    panel._solicitar()
+    root.update()
+    assert [f.tipo_comprobante for f in envios] == ["", "P"]
+    assert firmas == ["firma"]
+    assert panel._tabla.item("folio-1", "values")[2:4] == ("Principal · Todos", "01/11/2026 a 30/11/2026")
+    assert panel._tabla.item("folio-2", "values")[2:4] == ("Complementaria · Pago", "01/12/2026 a 23/12/2026")
+    panel._solicitar()
+    assert len(envios) == 2
+    assert "Solicitudes nuevas: 0" in panel._estado_lbl.cget("text")
+
+
+def test_sesion_manual_sat_por_cliente_y_caducidad(interfaz, monkeypatch):
+    from types import SimpleNamespace
+    from conxml.sat.descarga_masiva import CredencialEFirma, ErrorDescargaSAT
+    from conxml.ui import pantalla_descargas as modulo
+    from conxml.catalog.db import Catalogo
+
+    root, app = interfaz
+    panel = app._pantallas["descargas"]
+    with Catalogo(app.db_path) as cat:
+        cat.crear_cliente("B", "Otro", "EKU9003173C9")
+    reloj = [0]
+    monkeypatch.setattr(modulo, "time", SimpleNamespace(monotonic=lambda: reloj[0]))
+    monkeypatch.setattr(modulo, "validar_origenes", lambda *args: None)
+    monkeypatch.setattr(panel, "_programar_revision", lambda *args: None)
+    monkeypatch.setattr(app, "ejecutar", lambda fn, cb, *args, **kw: cb(fn()))
+    firmas = [CredencialEFirma(None, None, b"", rfc) for rfc in ("XAXX010101000", "EKU9003173C9")]
+    cargas = iter(firmas)
+    monkeypatch.setattr(CredencialEFirma, "cargar", lambda *args: next(cargas))
+    for cliente, firma in zip(("DEMO", "B"), firmas):
+        app.cliente_actual = cliente
+        app._actualizar_cliente_sidebar()
+        assert not app._indicador_firma.winfo_manager()
+        panel.al_mostrar()
+        panel._cer.set(cliente + ".cer")
+        panel._key.set(cliente + ".key")
+        panel._password.set("prueba")
+        panel._alternar_seguimiento()
+        assert not panel._password.get()
+        assert modulo._abrir_firma(panel._credenciales()) is firma
+        assert app._indicador_firma.winfo_manager() == "pack"
+        panel.al_ocultar()
+        reloj[0] += 600
+    app.cliente_actual = "DEMO"
+    app._actualizar_cliente_sidebar()
+    panel.al_mostrar()
+    assert panel._credenciales() is firmas[0]
+    reloj[0] = 1800
+    with pytest.raises(ErrorDescargaSAT):
+        panel._credenciales()
+    assert not app._indicador_firma.winfo_manager()
+    assert firmas[0].rfc in panel._firmas_activas
+    app.cliente_actual = "B"
+    panel.al_mostrar()
+    assert panel._credenciales() is firmas[1]
+    panel._alternar_seguimiento()
+    assert not app._indicador_firma.winfo_manager()

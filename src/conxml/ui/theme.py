@@ -154,31 +154,11 @@ def configurar_tablas(master) -> None:
     estilo = ttk.Style(master)
     if estilo.theme_use() != "clam":
         estilo.theme_use("clam")
-    for nombre in ("Treeview", "Tabla.Treeview", "Solicitudes.Treeview"):
-        estilo.configure(nombre, background=FONDO_TABLA, fieldbackground=FONDO_TABLA,
-                         foreground=TEXTO, borderwidth=0, relief="flat", rowheight=27,
-                         font=(FUENTE, TAM_TABLA))
-        estilo.configure(nombre + ".Heading", background=FONDO_TABLA,
-                         foreground=TEXTO_SECUNDARIO, relief="flat", borderwidth=0,
-                         padding=(8, 6), font=(FUENTE, TAM_TABLA, "bold"))
-        estilo.map(nombre, background=[("selected", PRIMARIO_FONDO)],
-                   foreground=[("selected", PRIMARIO_TEXTO)])
-        estilo.map(nombre + ".Heading", background=[("active", BORDE_SUAVE)])
-    estilo.configure("Clientes.Treeview", background=FONDO_TABLA, fieldbackground=FONDO_TABLA,
-                     foreground=TEXTO, borderwidth=0, relief="flat", rowheight=25,
-                     font=(FUENTE, TAM_TABLA))
-    estilo.configure("Clientes.Treeview.Heading", background=FONDO_TABLA,
-                     foreground=TEXTO_SECUNDARIO, relief="flat", borderwidth=0,
-                     padding=(8, 5), font=(FUENTE, TAM_TABLA, "bold"))
-    estilo.map("Clientes.Treeview", background=[("selected", PRIMARIO_FONDO)],
-               foreground=[("selected", PRIMARIO_TEXTO)])
-    estilo.map("Clientes.Treeview.Heading", background=[("active", BORDE_SUAVE)])
     estilo.configure("TScrollbar", background=SCROLL_THUMB, troughcolor=FONDO_ENTRADA,
                      bordercolor=FONDO_ENTRADA, lightcolor=SCROLL_THUMB, darkcolor=SCROLL_THUMB,
                      arrowcolor=TEXTO_SECUNDARIO, borderwidth=0, arrowsize=12,
                      relief="flat", gripcount=0)
     estilo.map("TScrollbar", background=[("pressed", TEXTO_SECUNDARIO), ("active", SCROLL_THUMB_HOVER)])
-    estilo.configure("Treeview", bordercolor=BORDE, lightcolor=BORDE, darkcolor=BORDE)
     estilo.configure("TFrame", background=FONDO)
     estilo.configure("TLabel", background=FONDO, foreground=TEXTO)
     estilo.configure("TButton", background=FONDO_TARJETA, foreground=TEXTO, bordercolor=BORDE_CONTROL,

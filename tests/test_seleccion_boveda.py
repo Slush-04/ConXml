@@ -96,8 +96,8 @@ def test_xml_compartido_y_limpieza_no_dejan_selecciones_ajenas(carga):
 
 @pytest.mark.parametrize("nombre,tipo,exportador,hoja,col_uuid", [
     ("ingreso_iva.xml", "I", exportar_listado, "Listado", 5),
-    ("pago_rep_basico.xml", "P", exportar_pagos, "Pagos", 1),
-    ("nomina_basica.xml", "N", exportar_nomina, "Nómina", 4),
+    ("pago_rep_basico.xml", "P", exportar_pagos, "Pagos", "UUID REP"),
+    ("nomina_basica.xml", "N", exportar_nomina, "Nóminas", "UUID"),
 ])
 def test_reportes_y_totales_usan_la_seleccion(carga, tmp_path, nombre, tipo, exportador, hoja, col_uuid):
     app, cargar = carga
@@ -111,7 +111,9 @@ def test_reportes_y_totales_usan_la_seleccion(carga, tmp_path, nombre, tipo, exp
         assert resumen["fact_p"][0] == (1 if tipo == "P" else 0)
     wb = load_workbook(destino, read_only=True)
     try:
-        assert {fila[col_uuid] for fila in wb[hoja].iter_rows(min_row=2, values_only=True)} == {UUIDS[nombre]}
+        titulos, *filas = wb[hoja].values
+        indice = titulos.index(col_uuid) if isinstance(col_uuid, str) else col_uuid
+        assert {fila[indice] for fila in filas if fila[indice]} == {UUIDS[nombre]}
     finally:
         wb.close()
 
