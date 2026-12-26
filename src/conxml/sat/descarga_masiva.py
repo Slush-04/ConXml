@@ -19,6 +19,8 @@ from typing import Any
 import requests
 from lxml import etree
 
+from conxml.sat.transporte import sesion_sat
+
 SOAP_NS = "http://schemas.xmlsoap.org/soap/envelope/"
 WSSE_NS = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
 WSU_NS = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"
@@ -140,7 +142,7 @@ class ClienteDescargaSAT:
 
     def __init__(self, fiel: CredencialEFirma, session: requests.Session | None = None, timeout: float = 40.0):
         self.fiel = fiel
-        self.session = session or requests.Session()
+        self.session = session or sesion_sat()
         self._sesion_propia = session is None
         self.timeout = timeout
 

@@ -12,6 +12,7 @@ from typing import Callable
 import requests
 
 from conxml.catalog.db import Catalogo
+from conxml.sat.transporte import sesion_sat
 from conxml.sat.soap import ResultadoEstatus, consultar
 
 ESTADOS_FINALES = frozenset({"Vigente", "Cancelado", "No Encontrado"})
@@ -113,7 +114,7 @@ def _consultar_registros(registros, config):
     sesiones = []
 
     def inicializar():
-        local.sesion = requests.Session()
+        local.sesion = sesion_sat()
         local.usada = False
         sesiones.append(local.sesion)
 

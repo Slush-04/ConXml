@@ -12,7 +12,7 @@ dependencies = [
     "tksheet>=7.5,<8",
     "lxml>=5.0",
     "openpyxl>=3.1",
-    "requests>=2.31",
+    "requests>=2.32.3",
     "urllib3>=2.8.0",
     "certifi>=2026.10.18",
     "pillow>=13.0.0",
@@ -39,6 +39,7 @@ dev = [
 where = ["src"]
 
 [tool.setuptools.package-data]
+"conxml.sat" = ["gsrsaovsslca2018.pem"]
 "conxml.ui" = ["assets/*", "native/*.swift", "native/*.ps1"]
 
 [tool.pytest.ini_options]

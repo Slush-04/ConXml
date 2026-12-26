@@ -23,7 +23,9 @@ ICONO_ICNS = "src/conxml/ui/assets/logo_conxml.icns"
 
 icono_principal = ICONO_ICNS if (sys.platform == "darwin" and os.path.exists(ICONO_ICNS)) else ICONO_ICO
 
-datas_gui = [
+datas_sat = [("src/conxml/sat/gsrsaovsslca2018.pem", "conxml/sat")]
+
+datas_gui = datas_sat + [
     ("src/conxml/ui/assets/boton_*.png", "assets"),
     (ICONO_ICO, "assets"),
     (ICONO_PNG, "assets"),
@@ -71,7 +73,7 @@ a_cli = Analysis(
     ["src/conxml/cli.py"],
     pathex=["src"],
     binaries=[],
-    datas=[],
+    datas=datas_sat,
     hiddenimports=["conxml.update_trust"],
     hookspath=[],
     hooksconfig={},

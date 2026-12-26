@@ -13,6 +13,8 @@ from decimal import Decimal
 import requests
 from lxml import etree
 
+from conxml.sat.transporte import sesion_sat
+
 URL = "https://consultaqr.facturaelectronica.sat.gob.mx/ConsultaCFDIService.svc"
 SOAP_ACTION = "http://tempuri.org/IConsultaCFDIService/Consulta"
 NS_SOAP = "http://schemas.xmlsoap.org/soap/envelope/"
@@ -90,7 +92,7 @@ def consultar(
 ) -> ResultadoEstatus:
     """Consulta el estatus de un CFDI ante el servicio público del SAT."""
     expresion = f"?re={rfc_emisor}&rr={rfc_receptor}&tt={total}&id={uuid}"
-    sesion = session or requests.Session()
+    sesion = session or sesion_sat()
     sesion_propia = session is None
     try:
         respuesta = sesion.post(
