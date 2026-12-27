@@ -1,9 +1,10 @@
 """Reportes voluntarios. Sin acceso al catálogo, archivos o registros locales."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import platform
 from uuid import uuid4
 
 from conxml import __version__, licensing_client
+from conxml.privacidad_reportes import ocultar_datos
 
 TIPOS = {'Error': 'error', 'Sugerencia': 'suggestion'}
 MODULOS = ('General', 'Activación', 'Bóveda', 'Descargas SAT', 'Facturas', 'Pagos-PPD',
@@ -11,24 +12,34 @@ MODULOS = ('General', 'Activación', 'Bóveda', 'Descargas SAT', 'Facturas', 'Pa
            'Excel', 'PDF', 'Actualizaciones', 'Otro')
 
 
+def _descripcion(texto):
+    normalizado = ' '.join(texto.split())
+    if not normalizado or len(normalizado.encode('utf-16-le')) > 2000:
+        raise ValueError('Escribe una descripción de hasta 1000 caracteres.')
+    protegido = ocultar_datos(normalizado)
+    if not protegido.strip() or len(protegido.encode('utf-16-le')) > 2000:
+        raise ValueError('Ajusta la descripción para que tenga entre 1 y 1000 caracteres al ocultar los datos.')
+    return protegido
+
+
 @dataclass(frozen=True)
 class Reporte:
     operacion: str
     tipo: str
     modulo: str
-    descripcion: str
+    descripcion: str = field(repr=False)
     sistema: str
 
     @classmethod
     def preparar(cls, tipo, modulo, texto):
-        descripcion = ' '.join(texto.split())
         if tipo not in TIPOS or modulo not in MODULOS:
             raise ValueError('Selecciona el tipo y el módulo.')
-        if not descripcion or len(descripcion.encode('utf-16-le')) > 2000:
-            raise ValueError('Escribe una descripción de hasta 1000 caracteres.')
-        return cls(str(uuid4()), tipo, modulo, descripcion, platform.system() + ' ' + platform.release())
+        return cls(str(uuid4()), tipo, modulo, _descripcion(texto), platform.system() + ' ' + platform.release())
 
     def enviar(self, cliente=None):
+        # No aceptar borradores construidos sin preparar ni cambiar el texto ya confirmado.
+        if self.descripcion != _descripcion(self.descripcion):
+            raise ValueError('Vuelve a revisar la descripción antes de enviarla.')
         cliente = cliente or licensing_client.get_client()
         if not cliente.required or not cliente.allowed():
             raise RuntimeError('Se necesita una instalación activada.')

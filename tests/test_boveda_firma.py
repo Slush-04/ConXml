@@ -31,7 +31,7 @@ def test_firma_local_por_cliente(tmp_path: Path, monkeypatch):
 
 def test_boveda_efirma_nombres_originales_y_aislamiento(tmp_path, monkeypatch):
     from conxml.sat.boveda_firma import carpeta_boveda_firma, certificado_guardado
-    from conxml.respaldos import crear_respaldo
+    from conxml.respaldos import _crear_zip
     from conxml.catalog.db import Catalogo
     from zipfile import ZipFile
     monkeypatch.setenv("CONXML_DATA_DIR", str(tmp_path))
@@ -60,5 +60,5 @@ def test_boveda_efirma_nombres_originales_y_aislamiento(tmp_path, monkeypatch):
     (carpeta / "notas.txt").write_text("prueba")
     quitar_archivos(cfg, "a")
     assert cer.exists() and key.exists()
-    with ZipFile(crear_respaldo(cfg.base).ruta) as z:
+    with ZipFile(_crear_zip(cfg.base, tmp_path / 'intermedio.zip').ruta) as z:
         assert not any("e.firma" in name for name in z.namelist())

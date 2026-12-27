@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
+from conxml.cifrado_respaldo import abrir_zip, cifrar, modo_respaldo
+
 MARCA = '__CONXML_BASE__/'
 EXCLUIDOS = {'respaldos', 'cache', '__pycache__'}
 MAX_MANIFEST = 4 * 1024 * 1024
@@ -41,18 +43,35 @@ def _permitido(rel: Path) -> bool:
     return not any(p.casefold() in {'e.firma', 'firmas'} or p in EXCLUIDOS or (p.startswith('.') and p != '.conxml-cliente') for p in rel.parts) and rel.suffix.lower() not in {'.cer', '.key', '.pem', '.pfx', '.p12'} and not rel.name.endswith(('-wal', '-shm', '-journal'))
 
 
-def crear_respaldo(base: Path, destino: Path | None = None) -> ResultadoRespaldo:
+def crear_respaldo(base: Path, destino: Path, *, clave: str) -> ResultadoRespaldo:
+    """Copia portátil. La contraseña nunca se guarda en el perfil."""
+    return _proteger(base, destino, clave, False)
+
+
+def _proteger(base, destino, clave, automatico):
+    if destino.suffix.lower() != '.cxbackup' or destino.is_symlink():
+        raise ValueError('Elige un archivo .cxbackup para el respaldo cifrado.')
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='conxml-privado-') as tmp:
+        resultado = _crear_zip(base, Path(tmp) / 'datos.zip')
+        fd, nombre = tempfile.mkstemp(prefix='.respaldo-', dir=destino.parent)
+        os.close(fd)
+        try:
+            cifrar(resultado.ruta, Path(nombre), clave, automatico)
+            os.replace(nombre, destino)
+        finally:
+            Path(nombre).unlink(missing_ok=True)
+    return ResultadoRespaldo(destino, resultado.archivos, resultado.faltantes)
+
+
+def _crear_zip(base: Path, destino: Path) -> ResultadoRespaldo:
     base = base.resolve()
-    base.mkdir(parents=True, exist_ok=True)
-    destino = (destino or base / 'respaldos' / f'conxml_{datetime.now():%Y%m%d_%H%M%S_%f}.zip').resolve()
-    if destino.suffix.lower() != '.zip':
-        raise ValueError('El destino del respaldo debe ser un archivo .zip.')
     destino.parent.mkdir(parents=True, exist_ok=True)
     faltantes = []
     with tempfile.TemporaryDirectory(prefix='conxml-respaldo-') as temporal:
         stage = Path(temporal)
         db = base / 'catalogo.db'
-        if not db.is_file():
+        if db.is_symlink() or not db.is_file():
             raise ValueError('No existe un catálogo para respaldar.')
         with closing(sqlite3.connect(f'{db.as_uri()}?mode=ro', uri=True)) as origen, closing(sqlite3.connect(stage / 'catalogo.db')) as copia:
             origen.backup(copia)
@@ -69,7 +88,8 @@ def crear_respaldo(base: Path, destino: Path | None = None) -> ResultadoRespaldo
                 try:
                     rel = archivo.relative_to(base)
                     if not _permitido(rel):
-                        raise ValueError()
+                        faltantes.append(str(archivo))
+                        continue
                 except ValueError:
                     rel = Path('documentos') / f'{_hash(archivo)}.xml'
                 objetivo = stage / rel
@@ -77,16 +97,20 @@ def crear_respaldo(base: Path, destino: Path | None = None) -> ResultadoRespaldo
                 shutil.copy2(archivo, objetivo)
                 copia.execute('UPDATE comprobantes SET ruta=? WHERE uuid=?', (MARCA + rel.as_posix(), uuid))
             copia.commit()
-        for archivo in base.rglob('*'):
-            rel = archivo.relative_to(base)
-            if archivo.is_file() and not archivo.is_symlink() and _permitido(rel) and archivo.resolve() != destino and rel.as_posix() not in {'catalogo.db', 'manifest.json'}:
-                objetivo = stage / rel
+        # Solo metadatos de la aplicación. Los XML ya se copiaron desde SQLite.
+        candidatos = [base / 'preferencias.json', base / '.conxml-cliente']
+        candidatos.extend(base.glob('configuraciones/columnas_*.json'))
+        candidatos.extend(base.glob('boveda/*/.conxml-cliente'))
+        for archivo in candidatos:
+            if archivo.is_file() and archivo.resolve() == archivo:
+                objetivo = stage / archivo.relative_to(base)
                 objetivo.parent.mkdir(parents=True, exist_ok=True)
-                if not objetivo.exists():
-                    shutil.copy2(archivo, objetivo)
+                shutil.copyfile(archivo, objetivo)
         archivos = {p.relative_to(stage).as_posix(): _hash(p) for p in stage.rglob('*') if p.is_file()}
         manifest = {'formato': 'conxml-respaldo', 'version': 1, 'creado_en': datetime.now().isoformat(), 'archivos': archivos, 'xml_faltantes': faltantes}
         (stage / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
+        if (stage / 'manifest.json').stat().st_size > MAX_MANIFEST:
+            raise ValueError('El manifiesto supera el límite de restauración.')
         fd, temp_zip = tempfile.mkstemp(prefix='.respaldo-', suffix='.zip', dir=destino.parent)
         os.close(fd)
         try:
@@ -100,14 +124,14 @@ def crear_respaldo(base: Path, destino: Path | None = None) -> ResultadoRespaldo
     return ResultadoRespaldo(destino, len(archivos), faltantes)
 
 
-def restaurar_respaldo(archivo: Path, base: Path) -> Path:
+def restaurar_respaldo(archivo: Path, base: Path, *, clave: str | None = None) -> Path:
     """Sustituye el expediente local; devuelve la carpeta de recuperación previa."""
     base = base.resolve()
     base.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix='.conxml-restaurar-', dir=base.parent))
     previa = base.with_name(base.name + f'_antes_restaurar_{datetime.now():%Y%m%d_%H%M%S_%f}')
     try:
-        with zipfile.ZipFile(archivo) as z:
+        with abrir_zip(archivo, clave) as contenido, zipfile.ZipFile(contenido) as z:
             nombres = z.namelist()
             if len(nombres) != len(set(nombres)) or 'manifest.json' not in nombres:
                 raise ValueError('Respaldo inválido: manifiesto ausente o archivos duplicados.')
@@ -170,9 +194,20 @@ def restaurar_respaldo(archivo: Path, base: Path) -> Path:
 
 
 def respaldo_automatico(base: Path, conservar: int = 10) -> ResultadoRespaldo:
+    if conservar < 1:
+        raise ValueError('Conserva al menos una copia.')
     carpeta = base / 'respaldos'
-    destino = carpeta / f'auto_{datetime.now():%Y%m%d_%H%M%S_%f}.zip'
-    resultado = crear_respaldo(base, destino)
-    for viejo in sorted(carpeta.glob('auto_*.zip'), reverse=True)[conservar:]:
+    destino = carpeta / f'auto_{datetime.now():%Y%m%d_%H%M%S_%f}.cxbackup'
+    resultado = _proteger(base, destino, None, True)
+    anteriores = []
+    for ruta in carpeta.glob('auto_????????_??????_??????.cxbackup'):
+        if ruta == destino or ruta.is_symlink() or not ruta.is_file():
+            continue
+        try:
+            if modo_respaldo(ruta) == b'A':
+                anteriores.append(ruta)
+        except (OSError, ValueError):
+            continue
+    for viejo in sorted(anteriores, reverse=True)[conservar - 1:]:
         viejo.unlink()
     return resultado

@@ -11,6 +11,43 @@ from conxml.ui.app import ConXmlApp
 from conxml.ui.reportes import FormularioReporte
 
 
+def test_ocultar_revisar_editar_y_cancelar_sin_enviar(monkeypatch):
+    try:
+        root = ctk.CTk()
+    except tk.TclError:
+        pytest.skip('Se necesita escritorio')
+    try:
+        envio = Mock()
+        monkeypatch.setattr(Reporte, 'enviar', envio)
+        form = FormularioReporte(root)
+        form.geometry('500x460')
+        form.texto.insert('1.0', 'Ejemplo SA con XAXX010101000')
+        form.ocultar.invoke()
+        assert 'Selecciona' in form.aviso.cget('text')
+        form.texto.tag_add('sel', '1.0', '1.10')
+        form.ocultar.invoke()
+        assert form.texto.get('1.0', 'end-1c') == '[oculto] con XAXX010101000'
+        form.accion.invoke()
+        root.update()
+        assert form.borrador.descripcion == '[oculto] con [RFC]'
+        assert form.texto.get('1.0', 'end-1c') == form.borrador.descripcion
+        assert form.texto.cget('state') == 'disabled'
+        assert len(form.texto.tag_ranges('oculto')) == 4
+        assert '2 datos ocultos' in form.etiqueta.cget('text')
+        assert not form.ocultar.winfo_ismapped()
+        assert form.accion.winfo_y() + form.accion.winfo_height() <= form.winfo_height()
+        form.volver.invoke()
+        assert form.borrador is None
+        assert form.texto.get('1.0', 'end-1c') == '[oculto] con [RFC]'
+        form.texto.insert('end', ' y prueba@example.test')
+        form.accion.invoke()
+        assert form.borrador.descripcion == '[oculto] con [RFC] y [correo]'
+        form.cerrar()
+        envio.assert_not_called()
+    finally:
+        root.destroy()
+
+
 def test_formulario_edicion_cancelacion_y_reintento(monkeypatch):
     try:
         root = ctk.CTk()
