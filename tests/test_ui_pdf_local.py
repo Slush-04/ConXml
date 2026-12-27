@@ -107,7 +107,11 @@ def test_vista_previa_local_pagina_y_guarda(app, tmp_path, monkeypatch):
     assert not ruta.exists()
 
 
-def test_cierre_espera_respaldo_y_guarda_sesion(app, tmp_path):
+def test_cierre_espera_respaldo_y_guarda_sesion(app, tmp_path, monkeypatch):
+    from conxml.cifrado_respaldo import abrir_zip, modo_respaldo, keyring
+    almacen = {}
+    monkeypatch.setattr(keyring, 'get_password', lambda s, u: almacen.get((s, u)))
+    monkeypatch.setattr(keyring, 'set_password', lambda s, u, v: almacen.update({(s, u): v}))
     app.navegar('nomina')
     app.master.after(50, app._al_cerrar)
     timeout = app.master.after(30000, app.master.quit)
@@ -120,9 +124,12 @@ def test_cierre_espera_respaldo_y_guarda_sesion(app, tmp_path):
             app.master.after_cancel(timeout)
         except tk.TclError:
             pass
-    respaldos = list((tmp_path / 'respaldos').glob('auto_*.zip'))
+    assert not list((tmp_path / 'respaldos').glob('*.zip'))
+    respaldos = list((tmp_path / 'respaldos').glob('auto_*.cxbackup'))
     assert len(respaldos) == 1
-    with zipfile.ZipFile(respaldos[0]) as z:
+    assert modo_respaldo(respaldos[0]) == b'A'
+    assert not zipfile.is_zipfile(respaldos[0])
+    with abrir_zip(respaldos[0], None) as plano, zipfile.ZipFile(plano) as z:
         assert 'catalogo.db' in z.namelist()
         assert 'preferencias.json' in z.namelist()
     assert estado_local.cargar(tmp_path / 'preferencias.json')['sesion']['pantalla'] == 'nomina'
