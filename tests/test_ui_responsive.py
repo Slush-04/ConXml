@@ -60,6 +60,13 @@ def _esperar(raiz, condicion):
     assert condicion()
 
 
+def _esperar_geometria_inicial(raiz, app):
+    """Esperar al ajuste de arranque de Tk y a los eventos Configure de la raíz."""
+    inicio = tk.BooleanVar(master=raiz, value=False)
+    raiz.after(250, inicio.set, True)
+    _esperar(raiz, lambda: inicio.get() and app._resize_after is None)
+
+
 def _destruir(raiz):
     try:
         raiz.update()
@@ -173,6 +180,7 @@ def test_descargas_usa_dos_paneles_y_permite_desplazarse(tmp_path, monkeypatch):
 def test_sidebar_compacto_y_recuperacion(tmp_path, monkeypatch):
     raiz, app = _crear_app(tmp_path, monkeypatch)
     try:
+        _esperar_geometria_inicial(raiz, app)
         app.aplicar_responsive(900, 800)
         raiz.update()
         assert app.sidebar_compacto is True
@@ -557,6 +565,7 @@ def test_encabezados_envuelven_y_margenes_compactos(tmp_path, monkeypatch):
 def test_configure_con_debounce_y_filtrado_hijos(tmp_path, monkeypatch):
     raiz, app = _crear_app(tmp_path, monkeypatch)
     try:
+        _esperar_geometria_inicial(raiz, app)
         hijo = app._botones["resumen"]
         # Evento de un hijo: se ignora, sin programar nada.
         app._al_configurar_ventana(types.SimpleNamespace(widget=hijo))
@@ -564,6 +573,9 @@ def test_configure_con_debounce_y_filtrado_hijos(tmp_path, monkeypatch):
         # Evento de la ventana: se programa con debounce.
         app._al_configurar_ventana(types.SimpleNamespace(widget=app.master))
         assert app._resize_after is not None
+        pendiente = app._resize_after
+        app._al_configurar_ventana(types.SimpleNamespace(widget=hijo))
+        assert app._resize_after == pendiente
         try:
             raiz.after_cancel(app._resize_after)
         except Exception:

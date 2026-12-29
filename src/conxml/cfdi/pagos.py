@@ -61,7 +61,7 @@ def parse_pagos(comprobante: Comprobante) -> list[Pago]:
     Devuelve una lista vacía si el comprobante no trae complemento de pagos.
     """
     nsmap = {**NSMAP, "p20": PAGOS_NS}
-    root = _leer_raiz(comprobante.ruta)
+    root = _leer_raiz(comprobante.ruta, huella=comprobante.xml_sha256)
     pagos_el = root.xpath("cfdi:Complemento/p20:Pagos/p20:Pago", namespaces=nsmap)
 
     resultados: list[Pago] = []

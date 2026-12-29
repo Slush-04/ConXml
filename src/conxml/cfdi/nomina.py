@@ -150,7 +150,7 @@ def parse_nomina(comprobante: Comprobante) -> Nomina | None:
     Devuelve None si el comprobante no trae complemento de nómina.
     """
     nsmap = {**NSMAP, "n12": NOMINA_NS}
-    root = _leer_raiz(comprobante.ruta)
+    root = _leer_raiz(comprobante.ruta, huella=comprobante.xml_sha256)
     nodos = root.xpath("cfdi:Complemento/n12:Nomina", namespaces=nsmap)
     if not nodos:
         return None

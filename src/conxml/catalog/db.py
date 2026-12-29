@@ -1,4 +1,4 @@
-"""Repositorio SQLite: esquema v1 del catálogo de CFDI."""
+"""Repositorio SQLite del catálogo de CFDI."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -16,7 +17,7 @@ from uuid import uuid4
 from conxml.cfdi.models import Comprobante
 from conxml.cfdi.pagos import Pago
 from conxml.directorios import preparar_cliente
-from conxml.pertenencia import validar_comprobante, validar_rfc
+from conxml.pertenencia import PendienteRevision, validar_comprobante, validar_rfc
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS comprobantes (
@@ -57,7 +58,9 @@ CREATE TABLE IF NOT EXISTS comprobantes (
     estatus TEXT,
     estatus_fecha TEXT,
     es_cancelable TEXT,
-    estatus_cancelacion TEXT
+    estatus_cancelacion TEXT,
+    xml_sha256 TEXT,
+    grupos_relacion_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS comprobantes_clientes (
@@ -217,7 +220,7 @@ CREATE TABLE IF NOT EXISTS catalogo_meta (
 );
 """
 
-_VERSION_ESQUEMA = 1
+_VERSION_ESQUEMA = 2
 _TABLAS_REVISION = (
     'comprobantes', 'comprobantes_clientes', 'seleccion_boveda',
     'seleccion_boveda_periodo_pago', 'clientes', 'pagos',
@@ -240,8 +243,8 @@ _COLUMNAS = (
     "estatus_cancelacion"
 )
 _INSERT_COMPROBANTE = (
-    f"INSERT OR IGNORE INTO comprobantes ({_COLUMNAS}) VALUES ("
-    + ', '.join('?' for _ in _COLUMNAS.split(', ')) + ')'
+    f"INSERT OR IGNORE INTO comprobantes ({_COLUMNAS}, xml_sha256, grupos_relacion_json) VALUES ("
+    + ', '.join('?' for _ in _COLUMNAS.split(', ')) + ', ?, ?)'
 )
 
 _NUEVAS_COLUMNAS = [
@@ -261,6 +264,8 @@ _NUEVAS_COLUMNAS = [
     ("retenciones_json", "TEXT"),
     ("es_cancelable", "TEXT"),
     ("estatus_cancelacion", "TEXT"),
+    ("xml_sha256", "TEXT"),
+    ("grupos_relacion_json", "TEXT"),
 ]
 
 
@@ -283,7 +288,7 @@ _TABLAS = frozenset({"comprobantes", "clientes", "pagos", "doctos_relacionados",
 
 
 def _json(objetos: list[Any]) -> str | None:
-    """Serializa traslados/retenciones como JSON (Decimal -> str)."""
+    """Serializa impuestos y grupos relacionados como JSON (Decimal -> str)."""
     if not objetos:
         return None
     return json.dumps(
@@ -348,10 +353,13 @@ class Catalogo:
                 for sentencia in SCHEMA.split(';'):
                     if sentencia.strip():
                         self.conn.execute(sentencia)
-                if version < _VERSION_ESQUEMA or any(
+                if version < 1 or any(
                     ('table', tabla) in faltantes for tabla in ('comprobantes', 'clientes', 'comprobantes_clientes')
                 ):
                     self._migrar_esquema()
+                elif version < 2:
+                    # El esquema 1 ya separa las asociaciones del cliente original.
+                    self._agregar_columnas_comprobantes()
                 self.conn.execute('INSERT OR IGNORE INTO catalogo_meta(id,identidad) VALUES (1,?)', (uuid4().hex,))
                 for tabla in _TABLAS_REVISION:
                     for accion in ('INSERT', 'UPDATE', 'DELETE'):
@@ -383,8 +391,7 @@ class Catalogo:
             return None  # La ruta fue sustituida mientras esta conexión seguía abierta.
         return archivo, fila[0], fila[1]
 
-    def _migrar_esquema(self) -> None:
-        """Migraciones idempotentes para BD ya creadas con un esquema anterior."""
+    def _agregar_columnas_comprobantes(self) -> None:
         columnas = {
             fila[1]
             for fila in self.conn.execute("PRAGMA table_info(comprobantes)").fetchall()
@@ -392,6 +399,10 @@ class Catalogo:
         faltantes = [(nombre, tipo) for nombre, tipo in _NUEVAS_COLUMNAS if nombre not in columnas]
         for nombre, tipo in faltantes:
             self.conn.execute(f"ALTER TABLE comprobantes ADD COLUMN {nombre} {tipo}")
+
+    def _migrar_esquema(self) -> None:
+        """Completar el esquema inicial y recuperar las asociaciones heredadas."""
+        self._agregar_columnas_comprobantes()
         columnas_sat = {
             fila[1] for fila in self.conn.execute("PRAGMA table_info(solicitudes_descarga)")
         }
@@ -652,6 +663,8 @@ class Catalogo:
                     None,
                     None,
                     None,
+                    comprobante.xml_sha256,
+                    _json(comprobante.grupos_relacion),
                 ),
             )
             asociado = self.conn.execute(
@@ -659,8 +672,17 @@ class Catalogo:
                 (comprobante.uuid, cliente),
             ).rowcount
             if cur.rowcount == 0:
-                ruta_previa = self.conn.execute("SELECT ruta FROM comprobantes WHERE uuid = ?", (comprobante.uuid,)).fetchone()[0]
-                if not Path(ruta_previa).is_file():
+                ruta_previa, huella = self.conn.execute(
+                    "SELECT ruta,xml_sha256 FROM comprobantes WHERE uuid=?", (comprobante.uuid,)
+                ).fetchone()
+                if huella is not None and huella != comprobante.xml_sha256:
+                    raise PendienteRevision("el mismo UUID tiene un XML distinto al importado")
+                if huella is None and comprobante.xml_sha256:
+                    self._registrar_huella_anterior(comprobante, pagos)
+                elif not Path(ruta_previa).is_file() or (
+                    huella and Path(ruta_previa) != comprobante.ruta
+                    and self._reponer_xml_exclusivo(comprobante.uuid, cliente, Path(ruta_previa), huella)
+                ):
                     self.conn.execute("UPDATE comprobantes SET ruta = ? WHERE uuid = ?", (str(comprobante.ruta), comprobante.uuid))
                 self.actualizar_metadatos(comprobante.uuid, comprobante)
                 if comprobante.uuid and pagos:
@@ -670,6 +692,69 @@ class Catalogo:
                 self._insert_pagos(comprobante.uuid, pagos)
             self.commit()
             return "inserted"
+
+    def _reponer_xml_exclusivo(self, uuid: str, cliente: str, ruta: Path, huella: str) -> bool:
+        """Reorientar solo la ruta dañada del titular, sin sobrescribir archivos."""
+        if self.conn.execute(
+            "SELECT 1 FROM comprobantes_clientes WHERE uuid=? AND cliente<>?", (uuid, cliente)
+        ).fetchone():
+            return False
+        try:
+            return ruta.is_symlink() or sha256(ruta.read_bytes()).hexdigest() != huella
+        except OSError:
+            return True
+
+    def _registrar_huella_anterior(self, c: Comprobante, pagos: list[Pago] | None) -> None:
+        """Vincula un XML reimportado a un registro anterior que aún no tenía huella."""
+        previo = self.conn.execute(
+            """SELECT fecha,tipo_comprobante,moneda,metodo_pago,traslados_json,retenciones_json,
+                      tipo_relacion,subtotal,total,descuento,iva,tipo_cambio,relaciones
+               FROM comprobantes WHERE uuid=?""",
+            (c.uuid,),
+        ).fetchone()
+        datos = (c.fecha.isoformat(), c.tipo_comprobante, c.moneda, c.metodo_pago,
+                 _json(c.traslados), _json(c.retenciones), c.tipo_relacion)
+        importes = (c.subtotal, c.total, c.descuento, c.iva, c.tipo_cambio)
+        # El lector anterior guardaba los ceros como '0' aunque el REP dijera '0.00'.
+        if (any(a is not None and a != b for a, b in zip(previo, datos))
+                or any(a is not None and Decimal(a) != b
+                       for a, b in zip(previo[len(datos):-1], importes))
+                or (previo[-1] and not set(previo[-1].split(", ")).issubset(c.relaciones))):
+            raise PendienteRevision("el XML no coincide con los datos del catálogo anterior")
+        if c.tipo_comprobante == "P":
+            self._verificar_pagos_anteriores(c.uuid, pagos or [])
+        # Nunca calcular la referencia al abrir el catálogo ni al generar la DIOT.
+        # La ruta debe identificar precisamente la copia que se volvió a importar.
+        self.conn.execute(
+            """UPDATE comprobantes SET xml_sha256=?, ruta=?, relaciones=?, tipo_relacion=?,
+                      grupos_relacion_json=? WHERE uuid=? AND xml_sha256 IS NULL""",
+            (c.xml_sha256, str(c.ruta), ", ".join(c.relaciones) or None, c.tipo_relacion,
+             _json(c.grupos_relacion), c.uuid),
+        )
+
+    def _verificar_pagos_anteriores(self, uuid: str, pagos: list[Pago]) -> None:
+        """No fijar una huella que contradiga las parcialidades ya indexadas."""
+        previos = self.conn.execute(
+            "SELECT id,fecha_pago,moneda,monto FROM pagos WHERE comprobante_uuid=? ORDER BY id",
+            (uuid,),
+        ).fetchall()
+        if not previos:
+            return  # La importación completa los pagos faltantes en el mismo savepoint.
+        if len(previos) != len(pagos):
+            raise PendienteRevision("cambió la cantidad de pagos del REP")
+        for (pago_id, fecha, moneda, monto), pago in zip(previos, pagos):
+            if (fecha, moneda, Decimal(monto)) != (pago.fecha.isoformat(), pago.moneda, pago.monto):
+                raise PendienteRevision("el pago difiere del catálogo anterior")
+            anteriores = self.conn.execute(
+                """SELECT uuid_doc, moneda, num_parcialidad, imp_saldo_ant, imp_pagado,
+                          imp_saldo_insoluto FROM doctos_relacionados WHERE pago_id=? ORDER BY id""",
+                (pago_id,),
+            )
+            actuales = [(d.uuid, d.moneda, d.num_parcialidad, _dec(d.imp_saldo_ant),
+                         _dec(d.imp_pagado), _dec(d.imp_saldo_insoluto))
+                        for d in pago.doctos_relacionados]
+            if [tuple(f) for f in anteriores] != actuales:
+                raise PendienteRevision("las parcialidades difieren del catálogo anterior")
 
     def actualizar_metadatos(self, uuid: str, comprobante: Comprobante) -> None:
         """Completa los metadatos nuevos de un comprobante ya existente.

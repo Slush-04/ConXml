@@ -2,11 +2,15 @@
 from collections import Counter
 from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
+import json
+from pathlib import Path
 import re
 
 from lxml import etree
 
 from conxml.catalog.db import Catalogo
+from conxml.catalog.estados import estado_efectivo, validaciones
+from conxml.cfdi.parser import CFDIParseError, _leer_raiz
 
 OPERACIONES = ("02 Bienes", "03 Servicios profesionales", "06 Uso o goce temporal",
                "08 Transferencia virtual", "85 Otros")
@@ -129,22 +133,39 @@ def _impuestos(p, nodo, sufijo="", egreso=False):
         raise ValueError("Sin IVA identificado")
 
 
-def _conciliacion(conn, cliente, rfc):
+def _estados_recibidos(conn, cliente, rfc):
+    # Un REP puede aplicarse en un mes distinto al de su emisión.
+    puntuales = validaciones(conn, cliente, rfc)
+    cortes = {}
+    for mes, fecha, datos in conn.execute("""
+            SELECT periodo,fecha,datos FROM cotejo_sat
+            WHERE cliente=? AND rfc=? AND direccion='Recibidos'""", (cliente, rfc)):
+        for uuid, meta in json.loads(datos).items():
+            cortes[mes, uuid.upper()] = (meta["sat"], fecha)
+
+    def resolver(fila):
+        meta = cortes.get((fila["fecha"][:7], fila["uuid"].upper()))
+        return estado_efectivo(fila, puntuales, meta)
+
+    return resolver
+
+
+def _conciliacion(conn, cliente, rfc, resolver):
     """Considera también REP de otros meses para no duplicar una factura PUE."""
     docs = {}
     referencias = Counter()
     for fila in conn.execute("""
-        SELECT c.uuid, c.tipo_comprobante, c.emisor_rfc, c.metodo_pago, c.estatus,
+        SELECT c.uuid, c.tipo_comprobante, c.emisor_rfc, c.metodo_pago, c.estatus, c.estatus_fecha, c.fecha,
                d.uuid_doc, d.num_parcialidad
           FROM comprobantes c JOIN comprobantes_clientes cc ON cc.uuid=c.uuid
           LEFT JOIN pagos pg ON pg.comprobante_uuid=c.uuid
           LEFT JOIN doctos_relacionados d ON d.pago_id=pg.id
          WHERE cc.cliente=? AND upper(c.receptor_rfc)=? AND c.tipo_comprobante IN ('I','P')
     """, (cliente, rfc)):
-        estado = (fila["estatus"] or "").strip().lower()
+        estado = resolver(fila)
         if fila["tipo_comprobante"] == "I":
-            docs[fila["uuid"].upper()] = fila
-        elif fila["uuid_doc"] and estado not in ("cancelado", "cancelada"):
+            docs[fila["uuid"].upper()] = dict(fila, estatus=estado)
+        elif fila["uuid_doc"] and estado != "Cancelado":
             referencias[fila["uuid_doc"].upper(), fila["num_parcialidad"]] += 1
     return docs, referencias
 
@@ -174,7 +195,16 @@ def _validar_pago(pago, c, docs, referencias):
 
 
 def _leer(c, periodo, docs, referencias):
-    raiz = etree.parse(c["ruta"], etree.XMLParser(resolve_entities=False, no_network=True)).getroot()
+    ruta = Path(c["ruta"])
+    if ruta.is_symlink() or not ruta.is_file():
+        raise ValueError("XML local no disponible")
+    huella = c["xml_sha256"] if "xml_sha256" in c.keys() else None
+    if "xml_sha256" in c.keys() and not huella:
+        raise ValueError("XML anterior sin huella. Reimporta el original verificado")
+    try:
+        raiz = _leer_raiz(ruta, huella=huella)
+    except CFDIParseError as exc:
+        raise ValueError("XML modificado o inválido. Recupera el original") from exc
     sello = raiz.find(".//{*}TimbreFiscalDigital")
     if (sello is None or sello.get("UUID", "").upper() != c["uuid"].upper()
             or raiz.find("{*}Emisor").attrib["Rfc"].upper() != c["emisor_rfc"].upper()
@@ -224,11 +254,14 @@ def _leer(c, periodo, docs, referencias):
 
 def generar(db_path, cliente, periodo):
     with Catalogo(db_path) as cat:
+        # Usar la misma instantánea para vigencias, facturas, REP y candidatos.
+        cat.conn.execute("BEGIN")
         ficha = cat.obtener_cliente(cliente)
         if not ficha or not ficha["rfc"]:
             raise ValueError("Configura el RFC del cliente para identificar XML recibidos.")
         rfc = ficha["rfc"].strip().upper()
-        docs, referencias = _conciliacion(cat.conn, cliente, rfc)
+        resolver = _estados_recibidos(cat.conn, cliente, rfc)
+        docs, referencias = _conciliacion(cat.conn, cliente, rfc, resolver)
         vinculadas = {uuid for uuid, _ in referencias}
         filas = cat.conn.execute("""
             SELECT c.* FROM comprobantes c JOIN comprobantes_clientes cc ON cc.uuid=c.uuid
@@ -242,7 +275,7 @@ def generar(db_path, cliente, periodo):
     grupos = {}
     cancelados = 0
     for c in filas:
-        estado = (c["estatus"] or "").strip().lower()
+        estado = (resolver(c) or "").strip().lower()
         if estado in ("cancelado", "cancelada"):
             cancelados += 1
             continue
@@ -262,7 +295,7 @@ def generar(db_path, cliente, periodo):
                 p.notas.append("⚠ Confirma la aplicación del egreso en este periodo.")
             parcial = _leer(c, periodo, docs, referencias)
         except (OSError, etree.XMLSyntaxError, ValueError, KeyError, ArithmeticError, AttributeError) as exc:
-            p.notas.append(f"⚠ XML sin sumar · {exc}")
+            p.notas.append(f"⚠ XML sin sumar · {c['uuid']} · {exc}")
             continue
         p.notas.extend(parcial.notas)
         for i, monto in parcial.montos.items():

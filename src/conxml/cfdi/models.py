@@ -27,6 +27,12 @@ class Retencion:
 
 
 @dataclass
+class GrupoRelacion:
+    tipo: str
+    uuids: list[str]
+
+
+@dataclass
 class Comprobante:
     ruta: Path
     version: str
@@ -62,6 +68,8 @@ class Comprobante:
     no_certificado_emisor: str | None = None
     conceptos: list[str] = field(default_factory=list)
     complementos: list[str] = field(default_factory=list)
+    xml_sha256: str | None = field(default=None, repr=False, compare=False)
+    grupos_relacion: list[GrupoRelacion] = field(default_factory=list)
 
     @classmethod
     def from_xml(cls, ruta: str | Path) -> "Comprobante":

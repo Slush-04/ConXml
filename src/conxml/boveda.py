@@ -238,7 +238,8 @@ def copiar_seleccion(archivos, config, cliente, cliente_rfc, conexion, *, migrar
                     if (anterior.uuid.upper() != uuid or verificar(anterior) != direccion
                             or anterior.emisor_rfc != comprobante.emisor_rfc
                             or anterior.receptor_rfc != comprobante.receptor_rfc
-                            or anterior.total != comprobante.total):
+                            or anterior.total != comprobante.total
+                            or anterior.xml_sha256 != comprobante.xml_sha256):
                         raise PendienteRevision("datos incompatibles para el mismo UUID")
                     resultado.omitidos += 1
                     if previo not in incluidos:

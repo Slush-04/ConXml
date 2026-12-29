@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 
 from conxml.catalog.db import Catalogo
+from conxml.catalog.estados import estado_efectivo, validaciones
 from conxml.cfdi.parser import _leer_raiz, CFDIParseError
 from conxml.pertenencia import rfc_actual
 
@@ -147,13 +148,16 @@ def leer(ruta, cliente, rfc, anio, direccion):
             for uuid, dato in json.loads(f["datos"]).items():
                 if dato["tipo"] == "P" or f["periodo"].startswith(anio + "-"):
                     metadatos[uuid.upper()] = dict(dato, corte=f["fecha"])
-        validados = {v["uuid"].upper(): v for v in db.execute(
-            "SELECT uuid, fecha, estado FROM cotejo_validacion WHERE cliente=? AND rfc=?", (cliente, rfc))}
+        validados = validaciones(db, cliente, rfc)
         origen = f"""FROM comprobantes c JOIN comprobantes_clientes a ON a.uuid=c.uuid
                      WHERE a.cliente=? AND c.{campo}=?"""
         facturas = {u.upper(): (uso, archivo) for u, uso, archivo in db.execute(
             "SELECT c.uuid,c.uso_cfdi,c.ruta " + origen + " AND c.tipo_comprobante='I'", (cliente,rfc))}
-        registros = db.execute("""SELECT c.uuid,c.fecha,c.tipo_comprobante,c.ruta,c.emisor_nombre,c.receptor_nombre,
+        # El visor no migra un catálogo abierto solo para lectura.
+        huella = "c.xml_sha256" if any(
+            r[1] == "xml_sha256" for r in db.execute("PRAGMA table_info(comprobantes)")
+        ) else "NULL"
+        registros = db.execute(f"""SELECT {huella} AS xml_sha256,c.uuid,c.fecha,c.tipo_comprobante,c.ruta,c.emisor_nombre,c.receptor_nombre,
             c.emisor_rfc,c.receptor_rfc,c.estatus,c.estatus_fecha,c.total,c.moneda,c.serie,c.folio """ + origen +
             """ AND (c.fecha LIKE ? OR (c.tipo_comprobante='P' AND EXISTS
             (SELECT 1 FROM pagos p WHERE p.comprobante_uuid=c.uuid AND p.fecha_pago LIKE ?)))
@@ -162,15 +166,8 @@ def leer(ruta, cliente, rfc, anio, direccion):
         for c in registros:
             uuid = c["uuid"].upper()
             meta = metadatos.pop(uuid, None)
-            validacion = validados.get(uuid)
             fecha = c["fecha"][:10]
-            estado = meta["sat"] if meta else c["estatus"]
-            corte = meta["corte"] if meta else c["estatus_fecha"] or ""
-            if (c["estatus"] in ("Vigente", "Cancelado") and c["estatus_fecha"]
-                    and c["estatus_fecha"] > corte):
-                estado, corte = c["estatus"], c["estatus_fecha"]
-            if validacion and validacion["fecha"] >= corte:
-                estado = validacion["estado"]
+            estado = estado_efectivo(c, validados, (meta["sat"], meta["corte"]) if meta else None)
             fallo = ""
             if not meta and fecha.startswith(anio) and fuentes.get(fecha[5:7], ("", False))[1]:
                 fallo = "UUID ausente en los metadatos del SAT"
@@ -183,7 +180,12 @@ def leer(ruta, cliente, rfc, anio, direccion):
                 ruta_xml = Path(c["ruta"] or "")
                 if ruta_xml.is_symlink() or ruta_xml.suffix.lower() != ".xml" or not ruta_xml.is_file():
                     raise FileNotFoundError
-                raiz = _leer_raiz(ruta_xml)
+                if not c["xml_sha256"]:
+                    fila["fallo"] = "XML anterior sin huella. Reimporta el original verificado"
+                    if fecha.startswith(anio):
+                        filas.append(fila)
+                    continue
+                raiz = _leer_raiz(ruta_xml, huella=c["xml_sha256"])
                 timbre = raiz.find("./{*}Complemento/{*}TimbreFiscalDigital")
                 em, rec = raiz.find("./{*}Emisor"), raiz.find("./{*}Receptor")
                 if (timbre is None or timbre.get("UUID", "").upper() != uuid or em is None or rec is None

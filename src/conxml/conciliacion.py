@@ -12,6 +12,7 @@ from pathlib import Path
 from zipfile import ZipFile, BadZipFile
 
 from conxml.catalog.db import Catalogo
+from conxml.catalog.estados import estado_efectivo, validaciones
 from conxml.cfdi.parser import parse_comprobante, CFDIParseError
 from conxml.directorios import carpeta_cliente
 from conxml.pertenencia import direccion_comprobante, rfc_actual
@@ -33,6 +34,8 @@ def faltante_vigente(fila):
 def clasificar(meta, local, problema, con_fuente):
     """Separar el estado del archivo de la acción y del estatus fiscal."""
     if problema:
+        if problema == "XML sin huella" and (not meta or meta["sat"] != "Cancelado"):
+            return problema, "Revisar", "Reimportar el original verificado en la Bóveda"
         if meta and meta["sat"] == "Vigente":
             motivo = "Reponer el archivo dañado" if problema == "XML dañado" else "Obtener el XML vigente"
             return problema, "Recuperar", motivo
@@ -243,14 +246,15 @@ def _archivo(fila):
         if ruta.is_symlink() or not ruta.is_file():
             return "XML faltante"
         c = parse_comprobante(ruta)
-        if ((c.uuid or "").upper() != fila["uuid"].upper() or c.emisor_rfc != fila["emisor_rfc"]
+        if ((fila["xml_sha256"] and fila["xml_sha256"] != c.xml_sha256)
+                or (c.uuid or "").upper() != fila["uuid"].upper() or c.emisor_rfc != fila["emisor_rfc"]
                 or c.receptor_rfc != fila["receptor_rfc"] or c.total != Decimal(fila["total"])
                 or c.tipo_comprobante != fila["tipo_comprobante"] or c.moneda != fila["moneda"]
                 or c.fecha.isoformat() != fila["fecha"]):
             return "XML dañado"
     except (CFDIParseError, ValueError, OSError, TypeError, InvalidOperation):
         return "XML dañado"
-    return ""
+    return "" if fila["xml_sha256"] else "XML sin huella"
 
 
 def contar(filas):
@@ -280,17 +284,24 @@ def comparar(config, periodo, *, registrar=True, recuperados=()):
             AND c.fecha LIKE ?""", (periodo.cliente, periodo.rfc, periodo.mes + "-%"))}
         anteriores = {r[0] for r in db.execute(
             "SELECT uuid FROM cotejo_recuperado WHERE " + CLAVE, periodo.llave)}
-        estados = {r["uuid"]: r for r in db.execute(
-            "SELECT * FROM cotejo_validacion WHERE cliente=? AND rfc=?", periodo.llave[:2])}
+        estados = validaciones(db, periodo.cliente, periodo.rfc)
         filas = []
         for uuid in sorted(sat.keys() | locales.keys()):
             m = sat.get(uuid, {})
             local = locales.get(uuid)
             l = dict(local) if local else {}
-            if l and uuid in estados and estados[uuid]["fecha"] >= (l["estatus_fecha"] or ""):
-                l["estatus"] = estados[uuid]["estado"]
+            if l:
+                l["estatus"] = estado_efectivo(l, estados)
             problema = _archivo(l) if l else "XML faltante"
             estado, accion, motivo = clasificar(m, l, problema, fuente is not None)
+            if l and m and not problema:
+                # Conservar el conflicto local incluso si la cancelación prudente
+                # coincide con los metadatos del mismo corte.
+                fuentes = [(local["estatus"], local["estatus_fecha"] or ""),
+                           estados.get(uuid, (None, "")), (m["sat"], fuente["fecha"])]
+                corte = max(fecha for valor, fecha in fuentes if valor)
+                if {valor for valor, fecha in fuentes if fecha == corte} >= {"Vigente", "Cancelado"}:
+                    estado, accion, motivo = "Estatus diferente", "Revisar", "Vigencia contradictoria en el mismo corte"
             filas.append(dict(uuid=uuid, problema_xml=problema, estado=estado, accion=accion, motivo=motivo, direccion=periodo.direccion,
                 fecha=m.get("fecha", l.get("fecha")), emisor=m.get("emisor", l.get("emisor_rfc")),
                 receptor=m.get("receptor", l.get("receptor_rfc")), tipo=m.get("tipo", l.get("tipo_comprobante")),
