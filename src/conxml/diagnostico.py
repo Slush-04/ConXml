@@ -116,7 +116,10 @@ def registrar_inicio(contexto: str = "GUI") -> None:
     logger.info("Plataforma: %s %s (%s)", sys.platform, platform.machine(), platform.platform())
     logger.info("Python: %s", sys.version.replace("\n", " "))
     logger.info("Ejecutable: %s (frozen=%s)", sys.executable, getattr(sys, "frozen", False))
-    logger.info("Ruta datos: %s", config.base)
+    # En la interfaz, resolver la ruta puede migrar una instalación anterior.
+    # Se registra al preparar los datos, una vez autorizada la apertura.
+    if contexto != "GUI":
+        logger.info("Ruta datos: %s", config.base)
     logger.info("Ruta logs: %s", config.logs_dir)
 
 

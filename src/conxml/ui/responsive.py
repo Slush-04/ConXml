@@ -171,8 +171,9 @@ def ajustar_dialogo(dialogo, parent, ancho: int, alto: int,
     padre = parent.winfo_toplevel()
     area = area_util(padre)
     esc = escalado_widget(dialogo, ventana=True)
-    centro = (padre.winfo_rootx() + padre.winfo_width() / 2,
-              padre.winfo_rooty() + padre.winfo_height() / 2)
+    centro = None if dialogo is padre else (
+        padre.winfo_rootx() + padre.winfo_width() / 2,
+        padre.winfo_rooty() + padre.winfo_height() / 2)
     w, h, x, y = calcular_geometria(ancho, alto, area, esc, centro)
     dialogo.minsize(min(minimo[0], w), min(minimo[1], h))
     dialogo.geometry(f"{w}x{h}+{x}+{y}")

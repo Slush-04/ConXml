@@ -62,3 +62,70 @@ def test_contrasena_incorrecta_conserva_error_legible(tmp_path, llave):
     cer, key = guardar_efirma(tmp_path, llave, "EKU9003173C9", None)
     with pytest.raises(ErrorDescargaSAT, match="contraseña de la llave"):
         CredencialEFirma.cargar(cer, key, "incorrecta")
+
+
+@pytest.mark.parametrize("invertir", [False, True])
+def test_alta_copia_el_par_sin_desbloquear_la_llave(tmp_path, monkeypatch, llave, invertir):
+    from conxml.catalog.db import Catalogo
+    from conxml.config import Config
+    from conxml.sat.boveda_firma import archivos_guardados, carpeta_firmas, crear_cliente_con_firma
+
+    monkeypatch.setenv("CONXML_DATA_DIR", str(tmp_path / "datos"))
+    config = Config()
+    rfc = "EKU9003173C9"
+    par = guardar_efirma(tmp_path, llave, rfc, None)
+    originales = [p.read_bytes() for p in par]
+    with Catalogo(config.db_path) as db, monkeypatch.context() as sin_clave:
+        sin_clave.setattr(CredencialEFirma, "cargar", lambda *a: pytest.fail("Se pidió contraseña"))
+        db.crear_cliente("OTRO", "Otro", "ABC010101AA1")
+        crear_cliente_con_firma(db, "CLI", "Prueba", rfc.lower(), par[::-1] if invertir else par)
+    assert archivos_guardados(config, "OTRO") is None
+    copias = archivos_guardados(config, "CLI")
+    assert all(p.parent == carpeta_firmas(config, "CLI") for p in copias)
+    assert [p.read_bytes() for p in copias] == originales == [p.read_bytes() for p in par]
+    assert CredencialEFirma.cargar(*copias, "prueba").rfc == rfc
+
+
+def test_alta_error_de_copia_revierte_y_permite_reintentar(tmp_path, monkeypatch, llave):
+    from conxml.catalog.db import Catalogo
+    from conxml.sat import boveda_firma as firma
+
+    rfc = "EKU9003173C9"
+    par = guardar_efirma(tmp_path, llave, rfc, None)
+    with Catalogo(tmp_path / "catalogo.db") as db:
+        abrir = firma.os.open
+
+        def falla_segundo(ruta, *args, **kwargs):
+            if str(ruta).endswith(".key"):
+                raise OSError("fallo simulado")
+            return abrir(ruta, *args, **kwargs)
+
+        with monkeypatch.context() as fallo:
+            fallo.setattr(firma.os, "open", falla_segundo)
+            with pytest.raises(firma.ErrorFirmaAlta, match="copiar"):
+                firma.crear_cliente_con_firma(db, "CLI", "Demo", rfc, par)
+        assert db.obtener_cliente("CLI") is None
+        destino = next((tmp_path / "clientes").glob("*/Firmas"))
+        assert not list(destino.glob("*.cer"))
+        assert not list(destino.glob("*.key"))
+        previo = destino / "previo.cer"
+        previo.write_bytes(b"existente")
+        with pytest.raises(firma.ErrorFirmaAlta, match="Ya hay"):
+            firma.crear_cliente_con_firma(db, "CLI", "Demo", rfc, par)
+        assert previo.read_bytes() == b"existente"
+        assert not list(destino.glob("*.key"))
+        db.crear_cliente("CLI", "Demo", rfc)
+        assert db.obtener_cliente("CLI")["rfc"] == rfc
+
+
+def test_alta_descarta_adjuntos_de_otro_cliente(tmp_path, llave):
+    from conxml.catalog.db import Catalogo
+    from conxml.sat.boveda_firma import ErrorFirmaAlta, crear_cliente_con_firma
+
+    rfc = "EKU9003173C9"
+    par = guardar_efirma(tmp_path, llave, rfc, None)
+    with Catalogo(tmp_path / "catalogo.db") as db:
+        with pytest.raises(ErrorFirmaAlta, match="otro RFC"):
+            crear_cliente_con_firma(db, "CLI", "Demo", "ABC010101AA1", par)
+        assert db.obtener_cliente("CLI") is None
+        assert not (tmp_path / "clientes").exists()

@@ -109,7 +109,7 @@ Comprueba los folios nuevos antes de solicitar otra vez. Un tramo con envío por
 
 ## Destino de los paquetes
 
-En **Configuración → Destino de descargas SAT**, selecciona el modo, elige la carpeta y pulsa **Guardar destino y modo**. Ambos modos organizan los XML válidos y los importan al catálogo.
+En **Configuración → Descargas SAT**, selecciona el modo, elige la carpeta y pulsa **Guardar destino y modo**. Ambos modos organizan los XML válidos y los importan al catálogo.
 
 | Modo | Uso de la carpeta elegida |
 | --- | --- |

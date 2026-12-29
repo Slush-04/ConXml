@@ -7,23 +7,32 @@ from tkinter import filedialog, messagebox
 from conxml.config import Config
 
 
-def preparar_ubicacion(parent) -> bool:
+def ubicacion_lista() -> bool:
+    """Comprueba la ubicación sin abrir diálogos ni crear un catálogo vacío."""
     config = Config()
     if os.environ.get("CONXML_DATA_DIR") or not getattr(sys, "frozen", False):
         return True
-    if config.ubicacion_guardada is not None:
-        destino = config.ubicacion_guardada
-        if not destino.is_dir():
-            messagebox.showerror("Carpeta de datos no disponible",
-                                 f"No se encuentra la carpeta:\n{destino}\n\n"
-                                 "Conecta la unidad o restaura la carpeta y vuelve a abrir ConXml.", parent=parent)
-            return False
-        return True
+    destino = config.ubicacion_guardada
+    if destino is not None:
+        return destino.is_dir()
     anterior = config.base
     if anterior.is_dir() and any(anterior.iterdir()):
         # No crear un catálogo vacío para un usuario que ya tiene datos.
         config.guardar_ubicacion(anterior)
         return True
+    return False
+
+
+def preparar_ubicacion(parent) -> bool:
+    if ubicacion_lista():
+        return True
+    config = Config()
+    destino = config.ubicacion_guardada
+    if destino is not None:
+        messagebox.showerror("Carpeta de datos no disponible",
+                             f"No se encuentra la carpeta:\n{destino}\n\n"
+                             "Conecta la unidad o restaura la carpeta y vuelve a abrir ConXml.", parent=parent)
+        return False
     messagebox.showinfo("Carpeta de datos de ConXml",
                         "Elige dónde guardar los clientes, la bóveda de XML y los respaldos.\n\n"
                         "La ubicación se conservará al actualizar el programa.\n"

@@ -7,6 +7,7 @@ import tkinter as tk
 from conxml import estado_local, expediente, vencimientos
 from conxml.catalog.db import Catalogo
 from conxml.config import Config
+from conxml.sat import buzon
 
 
 class ControlFiscal:
@@ -22,6 +23,7 @@ class ControlFiscal:
         self.plazo = estado_local.cargar().get("aviso_certificados", 30)
         if self.plazo not in vencimientos.PLAZOS:
             self.plazo = 30
+        self._revision_buzon = None
         self._periodico = self.app.after(1500, self._ciclo)
         self._pendiente = None
         tk.Misc.bind(app, "<Destroy>", self._detener, add="+")
@@ -40,6 +42,7 @@ class ControlFiscal:
         try:
             if not self.app._ocupada and not self.cola:
                 self.error = ""
+                self.actualizar_buzon()
                 self.actualizar()
                 if self.entrada.is_dir():
                     self.examinar()
@@ -48,6 +51,18 @@ class ControlFiscal:
             self._notificar()
         finally:
             self._periodico = self.app.after(60000, self._ciclo)
+
+    def actualizar_buzon(self):
+        with Catalogo(self.app.db_path, solo_lectura=True) as cat:
+            alertas = buzon.alertas(cat.conn)
+            ultima = cat.conn.execute("SELECT max(id) FROM buzon_revisiones").fetchone()[0] if cat.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='buzon_revisiones'").fetchone() else None
+        total = len(alertas)
+        self.app.avisos_fiscales["buzon"] = total
+        if (ultima, total) != self._revision_buzon:
+            self._revision_buzon = (ultima, total)
+            if self.app._clave_pantalla == "buzon":
+                self.app._pantalla_actual.al_mostrar()
 
     def actualizar(self):
         tipos = estado_local.cargar().get("tipos_certificados", {})

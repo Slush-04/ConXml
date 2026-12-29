@@ -22,7 +22,7 @@ ACCIONES = [
     ("admin40", "Facturas XML 4.0", "Busca por UUID, RFC, serie o folio; abre PDF, consulta SAT y exporta Excel."),
     ("pagos", "Pagos-PPD", "Revisa complementos REP y exporta el detalle de pagos y documentos relacionados."),
     ("nomina", "Nóminas", "Consulta los recibos de nómina cargados y prepara su reporte en Excel."),
-    ("ajustes", "Respaldos y ajustes", "Crea o restaura un respaldo local y configura tu espacio de trabajo."),
+    ("respaldos", "Respaldos y ajustes", "Crea o restaura un respaldo local y configura tu espacio de trabajo."),
 ]
 
 AYUDAS = [
@@ -41,8 +41,8 @@ AYUDAS = [
      "En Facturas XML 4.0 puedes exportar el listado a Excel y abrir el PDF con doble clic en una fila. "
      "Pagos-PPD y Nóminas tienen sus propios reportes. Revisa los filtros de cada módulo antes de exportar.", "admin40", "Ver comprobantes"),
     ("¿Cómo protejo mi trabajo?",
-     "En Ajustes puedes crear un respaldo local con clientes, catálogo, XML y preferencias. "
-     "Guarda una copia en otra ubicación para poder recuperarlo si cambia o falla el equipo.", "ajustes", "Ir a respaldos"),
+     "En Configuración puedes crear un respaldo local con clientes, catálogo, XML y preferencias. "
+     "Guarda una copia en otra ubicación para poder recuperarlo si cambia o falla el equipo.", "respaldos", "Ir a respaldos"),
 ]
 
 

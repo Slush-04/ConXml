@@ -5,7 +5,7 @@ Elige el flujo según lo que necesites obtener. Una solicitud de metadatos aport
 | Objetivo | Dónde iniciar | Qué continúa automáticamente | Cuándo intervenir |
 | --- | --- | --- | --- |
 | Descargar XML de un intervalo | [Descargas SAT](descarga_xml.md) | Con la aplicación abierta y el seguimiento activo se comprueban folios y se recuperan paquetes. | Reactiva el seguimiento después de cerrar ConXml. Para buscar REP posteriores, indica una fecha de corte adicional. |
-| Obtener XML con horario | [Configuración → Descarga SAT periódica](configuraciones/descarga-sat-periodica.md) | El ejecutor del sistema solicita, revisa e importa por cliente, incluso con la interfaz cerrada. | Autoriza la firma del cliente en el equipo y revisa los envíos inciertos. |
+| Obtener XML con horario | [Configuración → Programación SAT](configuraciones/descarga-sat-periodica.md) | El ejecutor del sistema solicita, revisa e importa por cliente, incluso con la interfaz cerrada. | Autoriza la firma del cliente en el equipo y revisa los envíos inciertos. |
 | Comparar el mes contra el SAT | [Conciliación SAT](uso.md#conciliación-sat) | Después de solicitar metadatos se comprueban los folios y se compara el inventario con el catálogo. | Elige qué XML recuperar y revisa las diferencias. |
 | Completar el año | [Visor fiscal SAT](uso.md#completar-el-ejercicio) | El plan retoma folios y solicita meses faltantes para emitidos y recibidos. | Revisa excepciones y fuentes manuales. La recuperación de XML se inicia por separado. |
 | Procesar carpetas de varios clientes | [Comando semanal](uso.md#proceso-semanal-por-cliente) | Una ejecución encadena importación, estatus y exportación. | Prepara la configuración y ejecuta la cola para el periodo elegido. |

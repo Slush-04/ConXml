@@ -8,7 +8,7 @@ El archivo `ConXml-Setup-X.Y.Z-windows-x64.exe` incluye la interfaz gráfica, la
 
 ### Carpeta de datos
 
-En una instalación nueva, la interfaz permite elegir la carpeta de clientes, catálogo, XML y respaldos. La ubicación se guarda en `%LOCALAPPDATA%\ConXml\ubicacion-datos.json`. Si la carpeta deja de estar disponible, conecta la unidad o recupera la carpeta antes de abrir ConXml otra vez. Para ver la ubicación activa usa **Configuración → Abrir datos locales**.
+En una instalación nueva, la interfaz permite elegir la carpeta de clientes, catálogo, XML y respaldos. La ubicación se guarda en `%LOCALAPPDATA%\ConXml\ubicacion-datos.json`. Si la carpeta deja de estar disponible, conecta la unidad o recupera la carpeta antes de abrir ConXml otra vez. Para ver la ubicación activa usa **Configuración → Almacenamiento → Abrir datos locales**.
 
 Se conserva el expediente anterior si ya existe en `%LOCALAPPDATA%\ConXml\data`. Si falta y existe una carpeta `data` junto al ejecutable, el programa intenta migrar esa copia. Conserva los originales mientras revisas las rutas de XML externos. La variable `CONXML_DATA_DIR` tiene prioridad sobre la carpeta recordada.
 

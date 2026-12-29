@@ -17,7 +17,10 @@ from conxml.sat.programador_sistema import instalar
 from conxml.ui import theme as th
 from conxml.ui import responsive as resp
 from conxml.ui.iconos import icono
-from conxml.ui.widgets import BarraAdaptable, BotonPrimario, BotonSecundario, PanelCard, texto_adaptable
+from conxml.ui.widgets import (
+    BarraAdaptable, BotonPrimario, BotonSecundario, FilaInterruptor, Insignia,
+    PanelCard, texto_adaptable,
+)
 
 TIPOS = {'Todos': '', 'Ingreso': 'I', 'Egreso': 'E', 'Traslado': 'T', 'Nómina': 'N', 'Pago': 'P'}
 
@@ -27,22 +30,38 @@ class ConfiguracionPeriodicaSAT(PanelCard):
         super().__init__(parent)
         self.app = app
         self._cliente = None
-        contenido = ctk.CTkFrame(self, fg_color='transparent')
-        contenido.pack(fill='x', padx=16, pady=12)
-        ctk.CTkLabel(contenido, text='Descarga SAT periódica', font=(th.FUENTE, th.TAM_BODY, 'bold')).pack(anchor='w')
-        self._cliente_lbl = ctk.CTkLabel(contenido, text='', anchor='w', text_color=th.TEXTO_SECUNDARIO)
-        self._cliente_lbl.pack(fill='x', pady=(4, 8))
+        self._autorizado = False
+        identidad = ctk.CTkFrame(self, fg_color="transparent")
+        identidad.pack(fill="x", padx=18, pady=(16, 14))
+        identidad.columnconfigure(1, weight=1)
+        ctk.CTkLabel(identidad, text="", image=icono("clientes", th.PRIMARIO, 20),
+                     width=38, height=38, corner_radius=19, fg_color=th.PRIMARIO_FONDO).grid(row=0, column=0)
+        self._insignia = Insignia(identidad, "", "gris")
+        datos = ctk.CTkFrame(identidad, width=1, fg_color="transparent")
+        datos.grid(row=0, column=1, sticky="ew", padx=10)
+        self._cliente_lbl = ctk.CTkLabel(datos, text="", height=21, anchor="w", justify="left",
+                                         font=(th.FUENTE, th.TAM_H3, "bold"))
+        self._cliente_lbl.pack(fill="x")
+        texto_adaptable(self._cliente_lbl, datos, margen=2)
+        self._rfc_lbl = ctk.CTkLabel(datos, text="", height=18, anchor="w", justify="left",
+                                     font=(th.FUENTE, th.TAM_NOTA), text_color=th.TEXTO_SECUNDARIO)
+        self._rfc_lbl.pack(fill="x")
+        texto_adaptable(self._rfc_lbl, datos, margen=2)
+        self._formulario = contenido = ctk.CTkFrame(self, fg_color='transparent')
+        ctk.CTkFrame(contenido, fg_color=th.BORDE_SUAVE, height=1).pack(fill="x", pady=(0, 12))
         self._activo = tk.BooleanVar(value=False)
-        ctk.CTkSwitch(contenido, text='Descargar automáticamente para este cliente',
-                       variable=self._activo, font=(th.FUENTE, th.TAM_BODY)).pack(anchor='w', pady=(0, 8))
+        FilaInterruptor(contenido, "Descargas automáticas",
+                        "Los cambios se aplican a este cliente al guardar la programación.",
+                        self._activo).pack(fill="x", pady=(0, 6))
         def encabezado(texto):
             ctk.CTkLabel(contenido, text=texto, text_color=th.PRIMARIO_TEXTO,
                          font=(th.FUENTE, th.TAM_BODY, 'bold'), anchor='w').pack(fill='x', pady=(10, 4))
 
-        encabezado('1   Autoriza la e.firma')
+        encabezado('1   Autorización de e.firma')
         firma = BarraAdaptable(contenido)
         firma.pack(fill='x')
-        self._btn_autorizar = firma.agregar(BotonSecundario(firma, 'Autorizar e.firma…', self._autorizar))
+        self._btn_autorizar = firma.agregar(BotonSecundario(
+            firma, 'Autorizar e.firma…', self._autorizar, image=icono("certificados", th.TEXTO, 16)))
         self._btn_revocar = firma.agregar(BotonSecundario(firma, 'Revocar autorización', self._revocar))
         self._autorizacion = ctk.CTkLabel(contenido, text='', wraplength=650, justify='left', anchor='w', text_color=th.TEXTO_SECUNDARIO)
         self._autorizacion.pack(fill='x', pady=(10, 0)); texto_adaptable(self._autorizacion, contenido, margen=8)
@@ -74,31 +93,38 @@ class ConfiguracionPeriodicaSAT(PanelCard):
         self._zona = ctk.CTkLabel(contenido, text='', text_color=th.TEXTO_SECUNDARIO)
         self._zona.pack(anchor='w')
 
+        horarios = ctk.CTkFrame(contenido, fg_color="transparent")
+        horarios.pack(fill="x", pady=5)
+        horarios.columnconfigure(0, weight=1, uniform="horario")
+        horarios.columnconfigure(1, weight=1, uniform="horario")
+
         def seccion(titulo):
-            bloque = ctk.CTkFrame(contenido, fg_color=th.FONDO_ENTRADA, corner_radius=8)
-            bloque.pack(fill='x', pady=5)
-            ctk.CTkLabel(bloque, text=titulo, font=(th.FUENTE, th.TAM_BODY, 'bold')).pack(anchor='w', padx=12, pady=(8, 0))
+            bloque = ctk.CTkFrame(horarios, fg_color=th.FONDO_ENTRADA, corner_radius=8)
+            ctk.CTkLabel(bloque, text=titulo, text_color=th.PRIMARIO_TEXTO,
+                         font=(th.FUENTE, th.TAM_BODY, 'bold')).pack(anchor='w', padx=12, pady=(8, 0))
             barra = BarraAdaptable(bloque)
             barra.pack(fill='x', padx=12, pady=(2, 6))
             ayuda = ctk.CTkLabel(bloque, text='', anchor='w', justify='left', text_color=th.TEXTO_SECUNDARIO)
             ayuda.pack(fill='x', padx=12, pady=(0, 8))
             texto_adaptable(ayuda, bloque, margen=28)
-            return barra, ayuda
+            return bloque, barra, ayuda
 
-        envio, self._periodo = seccion('3   Enviar solicitud al SAT')
+        self._bloque_envio, envio, self._periodo = seccion('3   Enviar solicitud al SAT')
         campo(envio, 'Frecuencia', self._frecuencia, ['Diario', 'Semanal', 'Mensual'])
         campo(envio, 'Hora de envío', self._hora)
-        self._frecuencia.trace_add('write', self._cambiar_frecuencia)
+        self._traza_frecuencia = self._frecuencia.trace_add('write', self._cambiar_frecuencia)
         self._cambiar_frecuencia()
-        revision, ayuda = seccion('4   Revisar solicitudes y descargar XML')
+        self._bloque_revision, revision, ayuda = seccion('4   Revisar solicitudes y descargar XML')
         campo(revision, 'Frecuencia', self._intervalo, self._intervalos)
         campo(revision, 'Desde', self._inicio)
         campo(revision, 'Hasta', self._fin)
         ayuda.configure(text='Solo se revisan solicitudes periódicas pendientes. El intervalo se cuenta desde la hora de inicio de cada día.')
+        self._dos_columnas = None
+        tk.Misc.bind(horarios, "<Configure>", self._distribuir_horarios, add="+")
         nota = ctk.CTkLabel(
             contenido, text='El equipo debe estar encendido, '
             'con tu sesión iniciada y conexión a Internet. ConXml puede estar cerrado. '
-            'El historial y sus paquetes temporales se eliminan a los 14 días de crear la solicitud; los XML de la bóveda se conservan.',
+            'El historial y sus paquetes temporales se eliminan a los 14 días de crear la solicitud. Los XML de la Bóveda se conservan.',
             wraplength=650, justify='left', anchor='w', text_color=th.TEXTO_SECUNDARIO,
             font=(th.FUENTE, th.TAM_NOTA),
         )
@@ -109,6 +135,23 @@ class ConfiguracionPeriodicaSAT(PanelCard):
         self._estado = ctk.CTkLabel(contenido, text='', wraplength=650, justify='left', anchor='w', text_color=th.TEXTO_SECUNDARIO)
         texto_adaptable(self._estado, contenido, margen=8)
         self.cargar()
+
+    def destroy(self):
+        self._frecuencia.trace_remove("write", self._traza_frecuencia)
+        super().destroy()
+
+    def _distribuir_horarios(self, evento):
+        # Cada columna debe admitir la frecuencia y los dos selectores de hora.
+        dos = evento.width / resp.escalado_widget(evento.widget) >= 860
+        if self._dos_columnas == dos:
+            return
+        self._dos_columnas = dos
+        ancho = 1 if dos else 2
+        self._bloque_envio.grid(row=0, column=0, columnspan=ancho, sticky="nsew",
+                                padx=(0, 5 if dos else 0))
+        self._bloque_revision.grid(row=0 if dos else 1, column=1 if dos else 0,
+                                   columnspan=ancho, sticky="nsew",
+                                   padx=(5 if dos else 0, 0), pady=(0 if dos else 10, 0))
 
     def _cambiar_frecuencia(self, *_):
         self._periodo.configure(text={
@@ -148,17 +191,20 @@ class ConfiguracionPeriodicaSAT(PanelCard):
         self._cliente = getattr(self.app, 'cliente_actual', None)
         self._actualizar_autorizacion()
         if not self._cliente:
+            self._formulario.pack_forget()
+            self._estado.configure(text="")
             self._estado.pack_forget()
-            self._cliente_lbl.configure(text='Selecciona un cliente para configurar sus horarios.')
-            self._btn_guardar.configure(state='disabled')
+            self._cliente_lbl.configure(text="Sin cliente activo")
+            self._rfc_lbl.configure(text="Selecciona un cliente para configurar sus horarios.")
             return
-        self._btn_guardar.configure(state='normal')
+        self._formulario.pack(fill="x", padx=18, pady=(0, 16))
         config = Config()
         with Catalogo(getattr(self.app, 'db_path', config.db_path)) as cat:
             cliente = cat.obtener_cliente(self._cliente)
             pendientes = pendientes_periodicas(cat, self._cliente, cliente['rfc']) if cliente else []
             ultimo = cat.conn.execute('SELECT estado,mensaje FROM sat_ejecuciones_periodicas WHERE cliente=? ORDER BY instante DESC LIMIT 1', (self._cliente,)).fetchone()
-        self._cliente_lbl.configure(text=f"Cliente: {cliente['nombre'] if cliente else self._cliente}")
+        self._cliente_lbl.configure(text=cliente['nombre'] if cliente else self._cliente)
+        self._rfc_lbl.configure(text=f"RFC {cliente['rfc']}" if cliente and cliente['rfc'] else "Sin RFC registrado")
         plan = planes(config).get(self._cliente, plan_predeterminado())
         self._activo.set(plan['activo'])
         self._direccion.set({'Emitidos': 'Emitidas', 'Recibidos': 'Recibidas', 'Ambos': 'Ambos'}[plan['direccion']])
@@ -189,16 +235,31 @@ class ConfiguracionPeriodicaSAT(PanelCard):
         self._estado.pack(fill='x', pady=(4, 0))
 
     def _actualizar_autorizacion(self):
-        autorizado = self._cliente in estado_local.cargar().get('sat_autorizados', [])
-        self._autorizacion.configure(text='E.firma autorizada para ejecutar con ConXml cerrado.' if autorizado
+        self._autorizado = self._cliente in estado_local.cargar().get('sat_autorizados', [])
+        color, fondo = th.TONOS["verde" if self._autorizado else "ambar"]
+        self._insignia.configure(text="e.firma autorizada" if self._autorizado else "Sin autorización",
+                                 text_color=color, fg_color=fondo)
+        if self._cliente:
+            self._insignia.grid(row=0, column=2)
+        else:
+            self._insignia.grid_forget()
+        self._autorizacion.configure(text='E.firma autorizada para ejecutar con ConXml cerrado.' if self._autorizado
                                      else 'Autoriza la e.firma de este cliente para las descargas periódicas.')
-        self._btn_autorizar.configure(state='normal' if self._cliente else 'disabled')
-        self._btn_revocar.configure(state='normal' if self._cliente and autorizado else 'disabled')
+        self.actualizar_botones()
 
-    def _error_autorizacion(self, error):
+    def actualizar_botones(self):
+        disponible = self._cliente and not getattr(self.app, "_ocupada", False)
+        self._btn_guardar.configure(state="normal" if disponible else "disabled")
+        self._btn_autorizar.configure(state="normal" if disponible else "disabled")
+        self._btn_revocar.configure(state="normal" if disponible and self._autorizado else "disabled")
+
+    def _error_autorizacion(self, error, cliente=None):
         from conxml.diagnostico import sanitizar_texto
         mensaje = sanitizar_texto(str(error)) if isinstance(error, ErrorDescargaSAT) else 'No se pudo actualizar la autorización de la e.firma.'
-        self._mostrar_estado(mensaje)
+        if cliente is not None and cliente != self.app.cliente_actual:
+            mensaje = f"Cliente {cliente}. {mensaje}"
+        else:
+            self._mostrar_estado(mensaje)
         messagebox.showerror('Autorización SAT', mensaje, parent=self)
 
     def _autorizar(self):
@@ -259,9 +320,12 @@ class ConfiguracionPeriodicaSAT(PanelCard):
                 clientes.add(cliente)
                 estado_local.guardar({'sat_autorizados': sorted(clientes)})
             def presentar(_resultado):
+                if cliente != self.app.cliente_actual:
+                    return
                 self._actualizar_autorizacion()
                 self._mostrar_estado('E.firma autorizada. Guarda la programación para activar sus horarios.')
-            iniciado = self.app.ejecutar(trabajo, presentar, 'Autorizando descargas SAT periódicas', al_error=self._error_autorizacion)
+            iniciado = self.app.ejecutar(trabajo, presentar, 'Autorizando descargas SAT periódicas',
+                                         al_error=lambda error: self._error_autorizacion(error, cliente))
             if iniciado:
                 cerrar()
         BotonPrimario(contenido, 'Autorizar e.firma', guardar).pack(fill='x')
@@ -279,9 +343,12 @@ class ConfiguracionPeriodicaSAT(PanelCard):
             clientes.discard(cliente)
             estado_local.guardar({'sat_autorizados': sorted(clientes)})
         def presentar(_resultado):
+            if cliente != self.app.cliente_actual:
+                return
             self._actualizar_autorizacion()
             self._mostrar_estado('Autorización revocada para este cliente.')
-        self.app.ejecutar(trabajo, presentar, 'Revocando autorización SAT', al_error=self._error_autorizacion)
+        self.app.ejecutar(trabajo, presentar, 'Revocando autorización SAT',
+                          al_error=lambda error: self._error_autorizacion(error, cliente))
 
     def _guardar(self):
         if not self._cliente:

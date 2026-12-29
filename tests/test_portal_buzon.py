@@ -45,6 +45,7 @@ def test_listados_sin_abrir(tmp_path, vacio):
                 route.fulfill(content_type="text/html; charset=utf-8", body=paginas[url])
 
             ctx.route("**/*", responder)
+            ctx.route("**/*", portal.solo_listados)
             pagina = ctx.pages[0]
             pagina.on("dialog", lambda dialog: (documentos.append("clic"), dialog.dismiss()))
             pagina.goto(portal.NOTIFICACIONES)

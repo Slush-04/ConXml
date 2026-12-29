@@ -88,6 +88,9 @@ def autenticar(pagina, rfc, fiel, cancelar, informar):
         if es_sat(pagina.url) and not acceso_portal.origen_valido(pagina.url, "buzon"):
             if pagina.get_by_role("link", name="Cerrar sesión", exact=True).count():
                 informar("Consultando el listado de notificaciones…")
+                if cancelar.is_set():
+                    return
+                contexto.route("**/*", solo_listados)
                 pagina.goto(NOTIFICACIONES, wait_until="domcontentloaded", timeout=30000)
                 return
         pagina.wait_for_timeout(300)
@@ -112,6 +115,12 @@ def consultar(rfc, cancelar, informar, *, fiel=None):
             return revisar(contexto, rfc, cancelar, informar)
         finally:
             contexto.close()
+
+
+class LecturaParcial(ValueError):
+    def __init__(self, n):
+        self.notificaciones = n
+        super().__init__(f"Hay {n} notificaciones pendientes. Comprueba Mis comunicados manualmente.")
 
 
 def revisar(contexto, rfc, cancelar, informar, espera=300):
@@ -143,11 +152,16 @@ def revisar(contexto, rfc, cancelar, informar, espera=300):
             else:
                 previo = lectura
         else:
-            valor = comunicados(activa, rfc, titular)
+            try:
+                valor = comunicados(activa, rfc, titular)
+            except ValueError as exc:
+                raise LecturaParcial(n) from exc
             if valor is not None and previo == valor:
                 return n, valor
             previo = valor
         activa.wait_for_timeout(500)
+    if n is not None and not cancelar.is_set():
+        raise LecturaParcial(n)
     raise ValueError("Consulta cancelada o incompleta. No se guardaron conteos.")
 
 
@@ -155,6 +169,21 @@ COMUNICADOS = "https://wwwmat.sat.gob.mx/iniciar-expediente/mis-comunicados/"
 
 
 MARCO_C = "https://aplicacionesc.mat.sat.gob.mx/WebComunicados/Comunicados.aspx"
+
+
+def solo_listados(ruta):
+    """Tras autenticar, rechazar navegación a detalles, adjuntos y formularios."""
+    req = ruta.request
+    url = urlsplit(req.url)
+    if req.is_navigation_request():
+        permitida = req.method == "GET" and (
+            req.url in (NOTIFICACIONES, COMUNICADOS, MARCO_C, MARCO_N, MARCO_N + "?showMessages=false")
+        )
+        if not permitida:
+            return ruta.abort()
+    elif url.path.lower().endswith((".pdf", ".zip", ".xml", ".p7m")):
+        return ruta.abort()
+    return ruta.fallback()
 
 
 def encabezado(pagina):

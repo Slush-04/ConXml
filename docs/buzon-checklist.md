@@ -21,7 +21,7 @@
 Ejecutar desde la raíz con el entorno de desarrollo activo. La prueba gráfica requiere pantalla. La segunda orden realiza una petición pública al SAT.
 
 ```sh
-python -m pytest tests/test_buzon.py tests/test_portal_buzon.py tests/test_lector_buzon.py tests/test_servicios.py tests/test_portal_documentos.py -q
+python -m pytest tests/test_lote_buzon.py tests/test_buzon.py tests/test_portal_buzon.py tests/test_lector_buzon.py tests/test_servicios.py tests/test_portal_documentos.py -q
 python -m pytest tests/test_buzon.py -m integration -q
 ```
 
@@ -56,7 +56,7 @@ No adjuntar HTML de sesiones reales, cookies, tokens, capturas identificables, l
 
 - [ ] Validar rutas y controles permitidos. Bloquear accesos a detalle, firma, aceptación y respuesta.
 - [ ] Probar RFC distinto, cambio de cliente, múltiples páginas, sesión caducada, conteo ambiguo, CAPTCHA y caída de red.
-- [ ] Demostrar que los fallos nunca borran pendientes ni se registran como revisiones completas.
+- [x] Demostrar con datos simulados que los fallos nunca borran pendientes ni se registran como revisiones completas.
 - [ ] Comparar los resultados del lector con revisión humana en todos los escenarios admitidos.
 - [ ] Probar cancelación, aislamiento entre cuentas y limpieza de sesiones sin registrar secretos.
 - [ ] Validar el permiso por cliente, límites de reintentos, pausa y desactivación del programador.
@@ -92,3 +92,13 @@ No adjuntar HTML de sesiones reales, cookies, tokens, capturas identificables, l
 - [x] Verificar en sesión real el botón del panel de desarrollo con desbloqueo local de una sola vez, acceso automático y consulta de los dos listados vacíos. No se guardó la revisión ni se abrió ningún mensaje o documento.
 - [x] Comprobar que el par anterior se utiliza sin migración y se rechaza si cambia el propietario.
 - [ ] Validar en otro perfil la recuperación de una contraseña ya autorizada en el llavero del sistema.
+
+## Revisión masiva y diaria
+
+- [x] Probar el botón de lote con fichas sintéticas, un llavero simulado y un catálogo temporal.
+- [x] Verificar exclusión, autorización específica, revocación, cancelación y continuidad ante errores.
+- [x] Comprobar la comparación entre lecturas, primer positivo, avisos parciales y reconocimiento local.
+- [x] Simular la ejecución programada, el bloqueo entre procesos, la reserva diaria y la desactivación.
+- [x] Ensayar el filtro de navegación en páginas de prueba y el rechazo de destinos de detalle.
+- [ ] Confirmar funcionamiento del horario instalado con el programa cerrado en cada plataforma distribuida.
+- [ ] Contrastar en un piloto real autorizado la versión actual del filtro de navegación y el caso con comunicaciones pendientes.

@@ -108,6 +108,12 @@ def icono(nombre: str, color: str, tamano: int = 18, *, master=None) -> Icono:
     elif nombre == "resumen":
         for x, y in ((2, 2), (13, 2), (2, 13), (13, 13)):
             caja((x, y, x + 9, y + 9), 2.5)
+    elif nombre == "almacenamiento":
+        dibujo.ellipse(puntos((3, 2, 21, 10)), outline=color, width=trazo)
+        for x in (4, 20):
+            linea([(x, 6), (x, 18)])
+        for y in (12, 18):
+            dibujo.arc(puntos((3, y - 4, 21, y + 4)), start=0, end=180, fill=color, width=trazo)
     elif nombre == "boveda":
         linea([(3, 8), (3, 6), (4, 5), (10, 5), (13, 8)])
         caja((2, 7, 22, 21), 3)

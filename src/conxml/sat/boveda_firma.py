@@ -4,18 +4,23 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import ExitStack, closing
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
 from uuid import uuid4
 
 from conxml.boveda import clave_segura, ruta_cliente
-from conxml.directorios import carpeta_cliente, identificador
-from conxml.pertenencia import PendienteRevision
+from conxml.directorios import carpeta_cliente, identificador, nombre_carpeta
+from conxml.pertenencia import PendienteRevision, validar_rfc
 
 _LOCK = RLock()
 _MARCA = ".conxml-cliente"
 _NOMBRES = ("certificado.cer", "llave_privada.key")
+
+
+class ErrorFirmaAlta(ValueError):
+    """El alta puede continuar si el usuario decide omitir los adjuntos."""
 
 
 def _segura(base, ruta):
@@ -173,6 +178,77 @@ def _retirar(carpeta, cliente):
 def guardar_archivos(config, cliente, cer, key):
     with _LOCK:
         return _publicar(config, cliente, validar_origenes(config, cliente, cer, key))
+
+
+def _leer_adjuntos(base, archivos, rfc):
+    """El alta solo lee el certificado público. La llave se copia sin abrirla."""
+    from cryptography import x509
+    from conxml.sat.descarga_masiva import ErrorDescargaSAT, _rfc_certificado
+
+    datos = {}
+    for archivo in archivos:
+        ruta = Path(archivo).absolute()
+        tipo = ruta.suffix.lower()
+        if tipo not in (".cer", ".key") or tipo in datos:
+            raise ErrorFirmaAlta("Elige un solo certificado .cer y una sola llave .key.")
+        try:
+            _segura(Path(ruta.anchor), ruta)
+            if any(ruta.is_relative_to(base / d) for d in ("clientes", "boveda", "e.firma")):
+                raise ErrorFirmaAlta("Selecciona los originales fuera de las carpetas de otros clientes.")
+            if not ruta.is_file() or not ruta.stat().st_size:
+                raise ErrorFirmaAlta(f"El archivo {tipo} no existe o está vacío.")
+            datos[tipo] = ruta.read_bytes()
+        except (OSError, PendienteRevision) as exc:
+            raise ErrorFirmaAlta(f"No se pudo leer el archivo {tipo}. Revisa su ubicación.") from exc
+    if ".cer" not in datos or ".key" not in datos:
+        raise ErrorFirmaAlta("Falta la llave .key." if ".cer" in datos else "Falta el certificado .cer.")
+
+    contenido = datos[".cer"]
+    try:
+        certificado = (x509.load_pem_x509_certificate(contenido) if contenido.startswith(b"-----BEGIN")
+                       else x509.load_der_x509_certificate(contenido))
+        titular = _rfc_certificado(certificado)
+    except (ValueError, ErrorDescargaSAT) as exc:
+        raise ErrorFirmaAlta("No se pudo identificar el RFC del certificado .cer.") from exc
+    if titular != rfc:
+        raise ErrorFirmaAlta("El certificado corresponde a otro RFC.")
+    ahora = datetime.now(timezone.utc)
+    if not certificado.not_valid_before_utc <= ahora <= certificado.not_valid_after_utc:
+        raise ErrorFirmaAlta("El certificado está vencido o aún no entra en vigor.")
+    return contenido, datos[".key"]
+
+
+def crear_cliente_con_firma(catalogo, clave, nombre, rfc, archivos):
+    """Crea el cliente y deja el par en Firmas, pendiente de verificar la llave."""
+    base = catalogo.ruta.parent.resolve()
+    rfc = validar_rfc(rfc)
+    datos = _leer_adjuntos(base, archivos, rfc)
+    with _LOCK, ExitStack() as deshacer:
+        with catalogo.lote_importacion():
+            # crear_cliente comprueba el dueño de Firmas dentro de la transacción.
+            clave = catalogo.crear_cliente(clave, nombre, rfc)
+            try:
+                carpeta = _segura(base, base / "clientes" / nombre_carpeta(nombre, rfc) / "Firmas")
+                interna = _segura(base, base / "e.firma" / identificador(clave))
+                if (interna / "actual").exists() or any(
+                    p.suffix.lower() in {".cer", ".crt", ".key"}
+                    for d in (carpeta, _segura(base, interna / "entrada")) if d.is_dir()
+                    for p in d.iterdir()
+                ):
+                    raise ErrorFirmaAlta("Ya hay archivos de e.firma para este cliente. Revisa su carpeta.")
+                for nombre_archivo, contenido in zip(_NOMBRES, datos):
+                    destino = carpeta / nombre_archivo
+                    fd = os.open(destino, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    deshacer.callback(destino.unlink, missing_ok=True)
+                    with os.fdopen(fd, "wb") as salida:
+                        salida.write(contenido)
+                        salida.flush()
+                        os.fsync(salida.fileno())
+            except (OSError, PendienteRevision) as exc:
+                raise ErrorFirmaAlta("No se pudo copiar la e.firma. Revisa la carpeta Firmas.") from exc
+        # Solo conservar las dos copias cuando SQLite haya confirmado el alta.
+        deshacer.pop_all()
+    return clave
 
 
 def quitar_archivos(config, cliente):

@@ -29,6 +29,9 @@ datas_gui = datas_sat + [
     ("src/conxml/ui/assets/boton_*.png", "assets"),
     (ICONO_ICO, "assets"),
     (ICONO_PNG, "assets"),
+    ("src/conxml/ui/assets/inicio.webp", "assets"),
+    ("src/conxml/ui/assets/inicio_luz.webp", "assets"),
+    ("src/conxml/ui/assets/inicio.wav", "assets"),
     ("src/conxml/ui/assets/introduccion.mp4", "assets"),
     ("src/conxml/ui/native/Introduccion.ps1", "assets"),
 ]
@@ -61,7 +64,7 @@ a_gui = Analysis(
     binaries=binaries_gui,
     datas=datas_gui,
     # ReportLab carga por nombre los tipos de código de barras al importar QR.
-    hiddenimports=["customtkinter", "darkdetect", "conxml.update_trust"] + collect_submodules("reportlab.graphics.barcode"),
+    hiddenimports=["customtkinter", "darkdetect", "conxml.update_trust", "PIL.WebPImagePlugin"] + collect_submodules("reportlab.graphics.barcode"),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

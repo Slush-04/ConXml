@@ -211,3 +211,56 @@ def respaldo_automatico(base: Path, conservar: int = 10) -> ResultadoRespaldo:
     for viejo in sorted(anteriores, reverse=True)[conservar - 1:]:
         viejo.unlink()
     return resultado
+
+
+@dataclass(frozen=True)
+class ConversionZip:
+    original: Path
+    cifrado: Path
+    huella: str
+
+
+def _verificar_conversion(copia: ConversionZip, clave: str) -> None:
+    if copia.cifrado.is_symlink() or modo_respaldo(copia.cifrado) != b'P':
+        raise ValueError('La copia debe estar cifrada con contraseña.')
+    with abrir_zip(copia.cifrado, clave) as plano:
+        if hashlib.file_digest(plano, 'sha256').hexdigest() != copia.huella:
+            raise ValueError('El contenido recuperado no coincide con el ZIP original.')
+
+
+def proteger_zip(original: Path, *, clave: str) -> ConversionZip:
+    """Conserva todos los bytes históricos sin mezclar el catálogo en uso."""
+    if original.suffix.lower() != '.zip' or original.is_symlink() or not original.is_file():
+        raise ValueError('Elige un ZIP original de ConXml.')
+    destino = original.with_suffix('.cxbackup')
+    if destino.exists() or destino.is_symlink():
+        raise FileExistsError('Ya existe una copia con ese nombre.')
+    huella = _hash(original)
+    with tempfile.TemporaryDirectory(dir=original.parent, prefix='.conxml-proteger-') as tmp:
+        ruta = Path(tmp) / 'verificar.cxbackup'
+        cifrar(original, ruta, clave, False)
+        _verificar_conversion(ConversionZip(original, ruta, huella), clave)
+        # Se ensaya la restauración en un expediente desechable antes de publicar.
+        # Los datos temporales en claro no se extraen en el medio de origen.
+        with tempfile.TemporaryDirectory(prefix='conxml-ensayo-') as local:
+            restaurar_respaldo(ruta, Path(local) / 'ensayo', clave=clave)
+        if original.is_symlink() or _hash(original) != huella:
+            raise ValueError('El ZIP cambió durante la conversión.')
+        # Crear en exclusiva incluso si apareció un archivo durante el ensayo.
+        if os.name == 'nt':
+            os.rename(ruta, destino)  # Windows rechaza un destino existente.
+        else:
+            os.link(ruta, destino)
+    return ConversionZip(original, destino, huella)
+
+
+def retirar_zip(copia: ConversionZip, *, clave: str) -> None:
+    """Solo tras confirmación explícita y una segunda comprobación independiente."""
+    origen = copia.original
+    if (origen.suffix.lower() != '.zip' or copia.cifrado != origen.with_suffix('.cxbackup')
+            or origen.is_symlink() or not origen.is_file()):
+        raise ValueError('No se pudo identificar el ZIP original.')
+    _verificar_conversion(copia, clave)
+    if origen.is_symlink() or _hash(origen) != copia.huella:
+        raise ValueError('El ZIP original cambió. Se conservó el archivo.')
+    origen.unlink()

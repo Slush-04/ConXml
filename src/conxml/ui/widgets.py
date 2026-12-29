@@ -224,6 +224,81 @@ class BotonIcono(BotonSecundario):
         super().destroy()
 
 
+class FilaInterruptor(ctk.CTkFrame):
+    """Opción de dos estados con descripción y control a la derecha."""
+
+    def __init__(self, parent, titulo, ayuda, variable, comando=None):
+        super().__init__(parent, fg_color="transparent")
+        self.variable = variable
+        self._comando = comando
+        self._posicion = float(variable.get())
+        self._animacion = None
+        self.columnconfigure(0, weight=1)
+        texto = ctk.CTkFrame(self, fg_color="transparent", width=1)
+        texto.grid(row=0, column=0, sticky="ew", padx=(0, 16))
+        for contenido, color, fuente in (
+            (titulo, th.TEXTO, (th.FUENTE, th.TAM_H3, "bold")),
+            (ayuda, th.TEXTO_SECUNDARIO, (th.FUENTE, th.TAM_BODY)),
+        ):
+            etiqueta = ctk.CTkLabel(texto, text=contenido, height=20, font=fuente,
+                                    text_color=color, justify="left", anchor="w")
+            etiqueta.pack(fill="x")
+            texto_adaptable(etiqueta, texto, margen=2)
+            etiqueta.bind("<Button-1>", self.toggle)
+
+        marco = ctk.CTkFrame(self, width=48, height=32, fg_color="transparent")
+        marco.grid(row=0, column=1)
+        marco.pack_propagate(False)
+        self._pista = tk.Canvas(marco, highlightthickness=0, bd=0, takefocus=True,
+                                bg=th.FONDO_TARJETA, cursor="hand2")
+        self._pista.pack(fill="both", expand=True)
+        self._pista.bind("<Button-1>", self.toggle)
+        self._pista.bind("<space>", self.toggle)
+        for evento in ("<Configure>", "<FocusIn>", "<FocusOut>"):
+            self._pista.bind(evento, self._dibujar)
+        self._traza = variable.trace_add("write", self._cambiar)
+
+    def toggle(self, _evento=None):
+        self.variable.set(not self.variable.get())
+        if self._comando:
+            self._comando()
+
+    def _dibujar(self, _evento=None):
+        pista = self._pista
+        s = pista.winfo_width() / 48
+        y = pista.winfo_height() / 2
+        pista.delete("all")
+        if pista.focus_get() == pista:
+            pista.create_line(15*s, y, 33*s, y, width=29*s, capstyle="round", fill=th.BORDE_FOCUS)
+            pista.create_line(15*s, y, 33*s, y, width=25*s, capstyle="round", fill=th.FONDO_TARJETA)
+        color = th.PRIMARIO if self.variable.get() else th.BORDE_CASILLA
+        pista.create_line(15*s, y, 33*s, y, width=22*s, capstyle="round", fill=color)
+        x, r = (15 + 18 * self._posicion) * s, 8 * s
+        pista.create_oval(x-r, y-r, x+r, y+r, fill=th.FONDO_TARJETA, outline="")
+
+    def _cambiar(self, *_):
+        if self._animacion is not None:
+            self.after_cancel(self._animacion)
+        origen, destino = self._posicion, float(self.variable.get())
+        inicio = monotonic()
+
+        def mover():
+            self._animacion = None
+            t = min(1, (monotonic() - inicio) / 0.12) if self.winfo_ismapped() else 1
+            self._posicion = destino + (origen - destino) * (1 - t) ** 2
+            self._dibujar()
+            if t < 1 and origen != destino:
+                self._animacion = self.after(16, mover)
+
+        mover()
+
+    def destroy(self):
+        if self._animacion is not None:
+            self.after_cancel(self._animacion)
+        self.variable.trace_remove("write", self._traza)
+        super().destroy()
+
+
 class Insignia(ctk.CTkLabel):
     """Insignia / Badge cápsula."""
 

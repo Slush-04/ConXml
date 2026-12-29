@@ -18,36 +18,35 @@ puede generar, no se sobrescribe el archivo de destino.
 
 En una instalación nueva, ConXml pide una carpeta para los datos si no detecta una ubicación con información anterior. La elección se registra en `ubicacion-datos.json` fuera de esa carpeta. Si una unidad elegida no está disponible, vuelve a conectarla y abre la aplicación de nuevo.
 
-**Configuración → Abrir datos locales** permite identificar la ubicación en uso. `CONXML_DATA_DIR` tiene prioridad. Las rutas de referencia para instalaciones anteriores son `%LOCALAPPDATA%\ConXml\data` en Windows y `~/Library/Application Support/ConXml/` en macOS. Desde las fuentes se usa `data/` del proyecto por defecto.
+**Configuración → Almacenamiento → Abrir datos locales** permite identificar la ubicación en uso. `CONXML_DATA_DIR` tiene prioridad. Las rutas de referencia para instalaciones anteriores son `%LOCALAPPDATA%\ConXml\data` en Windows y `~/Library/Application Support/ConXml/` en macOS. Desde las fuentes se usa `data/` del proyecto por defecto.
 
 El catálogo conserva los clientes y sus comprobantes. La sesión recuerda cliente, pantalla y preferencias de consulta. [Cargar una selección en Bóveda](configuraciones/boveda.md) cambia los comprobantes visibles sin vaciar todo el catálogo.
 
 ## Respaldos
 
-Abre **Configuración → Respaldos y sesión local** para guardar o recuperar los datos del equipo.
+Abre **Configuración → Respaldos** para guardar o recuperar los datos del equipo.
 
-- **Crear respaldo** guarda un ZIP en la ubicación elegida.
-- **Restaurar respaldo** comprueba formato, archivos, hashes y base de datos
-  antes de recuperar la información. Las pantallas se vuelven a cargar con
-  la sesión restaurada.
-- **Abrir datos locales** abre la carpeta en Finder o el explorador del sistema.
+Desde la beta 0.3.3, ConXml guarda archivos cifrados `.cxbackup`.
 
-El respaldo automático al cerrar está activado inicialmente. Se conservan los
-últimos diez archivos `auto_*.zip` en `<datos>/respaldos`. Los respaldos manuales
-se conservan hasta que los elimines. La aplicación espera a que termine el respaldo
-antes de cerrar. Si falla, queda abierta para permitir revisar el error.
+- **Crear respaldo** pide una contraseña de al menos 12 caracteres y su confirmación. Guárdala separada de la copia. ConXml no puede recuperarla. Crea una copia manual para cambiar de equipo y prueba su restauración antes de retirar el equipo original.
+- **Respaldar al cerrar** conserva las diez últimas copias automáticas nuevas. También se crea una copia antes de actualizar. Necesitas el almacén de credenciales del perfil original para recuperar estas copias. Si se pierde esa clave, una nueva no abrirá los archivos anteriores.
+- **Restaurar respaldo** acepta copias cifradas y ZIP anteriores de confianza. Verifica el contenido y la base antes de sustituir el expediente. Los ZIP antiguos permanecen sin cifrado, incluida la copia que hace la 0.3.2 al actualizarse. La nueva rotación no los elimina.
 
-Cada respaldo contiene una copia consistente de SQLite, XML disponibles,
-preferencias, configuración y archivos del directorio de datos. También
-incorpora los XML externos referenciados por el catálogo y adapta sus rutas
-al restaurarlos. Si un XML ya no existe, se registra en `manifest.json` y se
-avisa al usuario. Conviene conservar los XML de origen o ingresarlos a la Bóveda.
+Se copian el catálogo SQLite, los XML disponibles que referencia, las preferencias, la configuración de columnas y los marcadores de Bóveda. Los XML externos se incorporan y se adaptan sus rutas al restaurar. Revisa cualquier aviso de XML faltantes. Conserva aparte los documentos originales, los archivos que no hayas importado y los certificados y llaves. En otro equipo vuelve a autorizar la [descarga periódica](configuraciones/descarga-sat-periodica.md).
 
-El ZIP incluye información fiscal y un manifiesto de integridad. El archivo se guarda sin cifrado. Quedan fuera los respaldos anteriores, las cachés, las carpetas `e.firma` y `Firmas`, y los archivos `.cer`, `.key`, `.pem`, `.pfx` y `.p12`. El marcador `.conxml-cliente` sí se conserva. Mantén una copia independiente de los certificados y las llaves. En otro equipo debes volver a autorizar la [descarga periódica](configuraciones/descarga-sat-periodica.md).
+La aplicación utiliza archivos temporales durante la copia y la restauración. Protege el disco, la carpeta de datos y los temporales. El cifrado del respaldo no cubre el catálogo abierto ni la carpeta de recuperación previa.
 
 Antes de sustituir datos durante una restauración, el directorio actual se
 conserva junto al nuevo, con nombre `*_antes_restaurar_<fecha>`. El mensaje
 de restauración muestra su ubicación. No se elimina automáticamente.
+
+### Proteger ZIP anteriores en la versión de desarrollo
+
+En **Configuración → Respaldos → Proteger ZIP anteriores…** selecciona uno o varios respaldos ConXml de confianza. Escribe y confirma una contraseña de 12 caracteres como mínimo. Usa una ubicación privada con espacio para la copia y la restauración temporal.
+
+ConXml conserva el contenido histórico completo, incluidos los archivos ajenos que pudieran haberse guardado antes. Crea un archivo `.cxbackup` junto a cada ZIP, compara el contenido recuperado y comprueba la restauración sin sustituir tu catálogo. Si ya existe una copia con ese nombre, la deja intacta. Los ZIP inválidos o que no se pudieron convertir se conservan.
+
+La opción inicial es **No**. Si conservas el ZIP, seguirá legible sin contraseña. Selecciona **Sí** únicamente cuando hayas guardado la contraseña aparte y quieras retirar los originales verificados. ConXml comprueba de nuevo ambas copias antes de eliminar. Esto no elimina duplicados externos, versiones sincronizadas ni copias previas del sistema.
 
 ## Impuestos locales
 

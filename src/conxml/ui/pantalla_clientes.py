@@ -1,10 +1,12 @@
 """Selección y mantenimiento del cliente activo."""
 from __future__ import annotations
 
+from pathlib import Path
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
+from PIL import Image
 
 from conxml.archivos import abrir_local
 from conxml.catalog.db import Catalogo
@@ -12,11 +14,98 @@ from conxml.directorios import preparar_cliente
 from conxml.config import Config
 from conxml.ui.tabla_visor import TablaVisor
 from conxml.ui import theme as th
-from conxml.ui.iconos import icono
+from conxml.sat.boveda_firma import ErrorFirmaAlta, crear_cliente_con_firma
+from conxml.ui.iconos import Icono, icono
+from conxml.ui.introduccion import _recurso
 from conxml.ui import responsive as resp
 from conxml.ui.widgets import (
-    BotonPrimario, BotonSecundario, Encabezado, PanelCard, texto_adaptable,
+    BotonPrimario, BotonSecundario, PanelCard, texto_adaptable,
 )
+
+
+def leer_clientes(db_path) -> list[dict]:
+    """Devuelve datos independientes de la conexión y del hilo que los lee."""
+    with Catalogo(db_path) as catalogo:
+        return [dict(cliente) for cliente in catalogo.clientes_detalle()]
+
+
+class AdjuntosFirma(ctk.CTkFrame):
+    """Mantiene solo la selección en memoria hasta que se confirme el alta."""
+
+    def __init__(self, parent):
+        super().__init__(parent, fg_color=th.FONDO_ENTRADA, corner_radius=8)
+        self.columnconfigure(0, weight=1)
+        self.archivos: dict[str, Path] = {}
+        self._filas = {}
+        ctk.CTkLabel(self, text="e.firma", font=(th.FUENTE, 13, "bold"), height=20,
+                     image=icono("certificados", th.PRIMARIO, 16, master=self),
+                     compound="left", padx=4).grid(row=0, column=0, sticky="w", padx=8, pady=(7, 4))
+        ctk.CTkLabel(self, text="Opcional", font=(th.FUENTE, 12), height=20,
+                     text_color=th.TEXTO_SECUNDARIO).grid(row=0, column=1, padx=12, pady=(7, 4))
+        self._elegir = BotonSecundario(self, "Seleccionar .cer y .key", self.seleccionar,
+                                      image=icono("boveda", th.PRIMARIO, 16, master=self))
+        self._elegir.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=3)
+        self._nota = ctk.CTkLabel(self, text="Puedes continuar sin archivos. Si los eliges,\nse copiarán a Firmas al guardar.",
+                                  justify="left", anchor="w", height=30,
+                                  text_color=th.TEXTO_SECUNDARIO, font=(th.FUENTE, 12))
+        self._nota.grid(row=2, column=0, columnspan=2, sticky="ew", padx=12, pady=(2, 8))
+        for fila, tipo in enumerate((".cer", ".key"), 1):
+            linea = ctk.CTkFrame(self, fg_color="transparent")
+            linea.grid(row=fila, column=0, columnspan=2, padx=10, pady=(1, 5), sticky="ew")
+            linea.columnconfigure(0, weight=1)
+            nombre = ctk.CTkLabel(linea, text="", height=24, anchor="w", font=(th.FUENTE, 12))
+            nombre.grid(row=0, column=0, sticky="ew", padx=(2, 6))
+            accion = ctk.CTkButton(linea, width=72, height=28, fg_color=th.FONDO_TARJETA,
+                                   text_color=th.PRIMARIO_TEXTO, hover_color=th.PRIMARIO_FONDO,
+                                   font=(th.FUENTE, 12), command=lambda t=tipo: self._alternar(t))
+            accion.grid(row=0, column=1)
+            self._filas[tipo] = (linea, nombre, accion)
+        self.limpiar()
+
+    def limpiar(self):
+        self.archivos.clear()
+        self._mostrar()
+
+    def _alternar(self, tipo):
+        if tipo in self.archivos:
+            del self.archivos[tipo]
+            self._mostrar()
+        else:
+            self.seleccionar()
+
+    def seleccionar(self):
+        rutas = filedialog.askopenfilenames(
+            parent=self.winfo_toplevel(), title="Seleccionar certificado y llave de e.firma",
+            filetypes=[("e.firma", ("*.cer", "*.key")), ("Todos los archivos", "*")],
+        )
+        if not rutas:
+            return
+        elegidos = {Path(r).suffix.lower(): Path(r) for r in rutas}
+        if len(elegidos) != len(rutas) or not elegidos.keys() <= self._filas.keys():
+            messagebox.showwarning("e.firma", "Elige un solo archivo .cer y un solo archivo .key.", parent=self)
+            return
+        self.archivos.update(elegidos)
+        self._mostrar()
+
+    def _mostrar(self):
+        if self.archivos:
+            self._elegir.grid_remove()
+            self._nota.grid_remove()
+        else:
+            self._elegir.grid()
+            self._nota.grid()
+        for tipo, (linea, nombre, accion) in self._filas.items():
+            if not self.archivos:
+                linea.grid_remove()
+                nombre.configure(text="")
+                continue
+            linea.grid()
+            ruta = self.archivos.get(tipo)
+            texto = ruta.name if ruta else ("Falta el certificado" if tipo == ".cer" else "Falta la llave")
+            if len(texto) > 22:
+                texto = texto[:10] + "…" + texto[-10:]
+            nombre.configure(text=texto, text_color=th.TEXTO if ruta else th.AMBAR)
+            accion.configure(text="Quitar" if ruta else f"Elegir {tipo}")
 
 
 class PantallaClientes(ctk.CTkFrame):
@@ -29,35 +118,44 @@ class PantallaClientes(ctk.CTkFrame):
         self._clientes: list[dict] = []
         self._busqueda = tk.StringVar()
         self._formulario_visible = False
-        self._cantidad_visible = 0
         self._ajuste_pendiente = None
         self._distribucion = None
         self._contenedor = ctk.CTkFrame(self, fg_color="transparent")
-        self._contenedor.pack(fill="both", expand=True, padx=24, pady=20)
+        self._contenedor.pack(fill="both", expand=True, padx=20, pady=14)
         self._contenedor.columnconfigure(0, weight=1)
+        self._contenedor.rowconfigure(1, weight=1)
 
-        self._encabezado = Encabezado(
-            self._contenedor, "Selecciona un cliente",
-            "Busca tu cliente y entra a su bóveda de XML.",
-        )
-        self._encabezado.grid(row=0, column=0, sticky="ew", pady=(0, 18))
+        self._encabezado = ctk.CTkFrame(self._contenedor, fg_color="transparent")
+        self._encabezado.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        self._encabezado.columnconfigure(0, weight=1)
+        ctk.CTkLabel(self._encabezado, text="Selecciona un cliente", anchor="w",
+                     font=(th.FUENTE, th.TAM_H1, "bold"), height=34).grid(row=0, column=0, sticky="w")
+        try:
+            with Image.open(_recurso("logo_conxml.png")) as archivo:
+                logo = Icono(archivo.copy(), (26, 26), self)
+        except OSError:
+            logo = None
+        ctk.CTkLabel(self._encabezado, text=" CONXML", image=logo, compound="left",
+                     font=(th.FUENTE, 18, "bold")).grid(row=0, column=1)
         self._paneles = ctk.CTkFrame(self._contenedor, fg_color="transparent")
-        self._paneles.grid(row=1, column=0, sticky="ew")
+        self._paneles.grid(row=1, column=0, sticky="nsew")
         self._paneles.columnconfigure(0, weight=1)
+        self._paneles.rowconfigure(0, weight=1)
 
         self._card_lista = PanelCard(self._paneles)
-        self._card_lista.grid(row=0, column=0, sticky="new")
+        self._card_lista.grid(row=0, column=0, sticky="nsew")
         self._card_lista.columnconfigure(0, weight=1)
+        self._card_lista.rowconfigure(1, weight=1)
         cabecera = ctk.CTkFrame(self._card_lista, fg_color="transparent")
         cabecera.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 12))
         cabecera.columnconfigure(0, weight=1)
         ctk.CTkLabel(
             cabecera, text="Clientes registrados", text_color=th.TEXTO,
-            font=(th.FUENTE, th.TAM_H3, "bold"), anchor="w",
+            font=(th.FUENTE, th.TAM_H2, "bold"), anchor="w",
         ).grid(row=0, column=0, sticky="w")
         self._lbl_conteo = ctk.CTkLabel(
-            cabecera, text="0 clientes", text_color=th.TEXTO_SECUNDARIO,
-            font=(th.FUENTE, th.TAM_NOTA),
+            cabecera, text="0 clientes", text_color=th.PRIMARIO_TEXTO, fg_color=th.PRIMARIO_FONDO,
+            font=(th.FUENTE, th.TAM_NOTA, "bold"), corner_radius=12, height=24, padx=10,
         )
         self._lbl_conteo.grid(row=0, column=1, sticky="e", padx=(8, 0))
         self._entrada_busqueda = ctk.CTkEntry(
@@ -73,7 +171,7 @@ class PantallaClientes(ctk.CTkFrame):
         self._btn_nuevo.grid(row=1, column=1, pady=(10, 0), sticky="e")
 
         self._marco_tabla = ctk.CTkFrame(self._card_lista, fg_color="transparent", height=162)
-        self._marco_tabla.grid(row=1, column=0, sticky="ew", padx=16)
+        self._marco_tabla.grid(row=1, column=0, sticky="nsew", padx=16)
         self._marco_tabla.grid_propagate(False)
         self._marco_tabla.rowconfigure(0, weight=1)
         self._marco_tabla.columnconfigure(0, weight=1)
@@ -121,38 +219,39 @@ class PantallaClientes(ctk.CTkFrame):
         self._btn_entrar.grid(row=0, column=2, sticky="e", padx=(8, 0))
         texto_adaptable(self._lbl_seleccion, pie, margen=32)
 
-        self._formulario = PanelCard(self._paneles, width=288)
+        self._formulario = PanelCard(self._paneles)
         self._formulario.columnconfigure(0, weight=1)
         self._titulo_formulario = ctk.CTkLabel(
             self._formulario, text="Nuevo cliente", text_color=th.TEXTO,
-            font=(th.FUENTE, th.TAM_H3, "bold"), anchor="w", height=24,
+            font=(th.FUENTE, th.TAM_H2, "bold"), anchor="w", height=24,
         )
-        self._titulo_formulario.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 4))
-        ctk.CTkLabel(
-            self._formulario, text="Organiza sus comprobantes en una bóveda propia.",
-            font=(th.FUENTE, th.TAM_NOTA), text_color=th.TEXTO_SECUNDARIO,
-            wraplength=260, justify="left", anchor="w",
-        ).grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 10))
-        for fila, atributo, titulo, ayuda in (
-            (2, "_clave", "Clave", "Ej. CLIENTE-01"),
-            (4, "_nombre", "Nombre", "Nombre del cliente"),
-            (6, "_rfc", "RFC · obligatorio", "Ej. AAA010101AAA"),
-        ):
-            ctk.CTkLabel(
-                self._formulario, text=titulo, text_color=th.TEXTO,
-                font=(th.FUENTE, th.TAM_NOTA), anchor="w", height=18,
-            ).grid(row=fila, column=0, sticky="ew", padx=16, pady=(0, 3))
-            entrada = ctk.CTkEntry(self._formulario, placeholder_text=ayuda, height=32, width=256)
-            entrada.grid(row=fila + 1, column=0, sticky="ew", padx=16, pady=(0, 10))
+        self._titulo_formulario.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 8))
+        campos = ctk.CTkFrame(self._formulario, fg_color="transparent")
+        campos.grid(row=1, column=0, sticky="ew", padx=16)
+        campos.columnconfigure(1, weight=1)
+
+        def campo(titulo, ayuda, fila, columna, ancho, columnas=1):
+            margen = (0, 10) if fila == columna == 0 else 0
+            ctk.CTkLabel(campos, text=titulo, text_color=th.TEXTO,
+                         font=(th.FUENTE, th.TAM_NOTA), height=18).grid(
+                row=fila, column=columna, sticky="w", pady=(0, 3), columnspan=columnas)
+            entrada = ctk.CTkEntry(campos, placeholder_text=ayuda, height=32, width=ancho)
+            entrada.grid(row=fila + 1, column=columna, columnspan=columnas,
+                         sticky="ew", padx=margen, pady=(0, 8))
             entrada.bind("<Return>", lambda _event: self._guardar())
-            setattr(self, atributo, entrada)
+            return entrada
+
+        self._clave = campo("Clave", "Ej. CLI-01", 0, 0, 90)
+        self._nombre = campo("Nombre", "Nombre del cliente", 0, 1, 178)
+        self._rfc = campo("RFC · obligatorio", "Ej. AAA010101AAA", 2, 0, 278, 2)
+        self._firma = AdjuntosFirma(self._formulario)
+        self._firma.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 6))
         self._btn_guardar = BotonPrimario(self._formulario, "Guardar cliente", self._guardar,
                                           image=icono("guardar", "#FFFFFF", 16))
-        self._btn_guardar.grid(row=8, column=0, sticky="ew", padx=16, pady=(4, 8))
-        BotonSecundario(self._formulario, "Volver a la lista", self._cerrar_formulario).grid(
-            row=9, column=0, sticky="ew", padx=16, pady=(0, 16),
-        )
-        tk.Misc.bind(self, "<Configure>", self._programar_ajuste, add="+")
+        self._btn_guardar.grid(row=3, column=0, sticky="ew", padx=16, pady=(4, 6))
+        self._btn_volver = BotonSecundario(self._formulario, "Volver a la lista", self._cerrar_formulario)
+        self._btn_volver.grid(row=4, column=0, sticky="ew", padx=16, pady=(0, 12))
+        tk.Misc.bind(self._paneles, "<Configure>", self._programar_ajuste, add="+")
 
     def _programar_ajuste(self, _event=None) -> None:
         if self._ajuste_pendiente is None:
@@ -172,18 +271,10 @@ class PantallaClientes(ctk.CTkFrame):
                     self._formulario.grid(row=0, column=1, sticky="new", padx=(16, 0))
                 else:
                     self._card_lista.grid_remove()
-                    self._formulario.grid(row=0, column=0, sticky="new")
+                    self._formulario.grid(row=0, column=0, sticky="new", padx=0)
             else:
                 self._formulario.grid_remove()
                 self._card_lista.grid()
-        # Una lista corta conserva una altura compacta; una larga utiliza el
-        # espacio disponible sin obligar a llenar la ventana con filas vacías.
-        paginacion = 40 if self._cantidad_visible > self._tabla.TAM_PAGINA else 0
-        objetivo = TablaVisor.ALTO_CABECERA + min(12, max(4, self._cantidad_visible)) * TablaVisor.ALTO_FILA + paginacion
-        disponible = max(162, int(self.winfo_height() / escala) - 246)
-        alto = min(objetivo, disponible)
-        if self._marco_tabla.cget("height") != alto:
-            self._marco_tabla.configure(height=alto)
         ancho_tabla = self._tabla.sheet.MT.winfo_width()
         if ancho_tabla > 100:
             clave = min(190, max(100, int(ancho_tabla * .22)))
@@ -194,15 +285,17 @@ class PantallaClientes(ctk.CTkFrame):
 
     def aplicar_modo_compacto(self, ancho_compacto: bool, alto_compacto: bool) -> None:
         compacto = ancho_compacto or alto_compacto
-        self._contenedor.pack_configure(padx=12 if compacto else 24, pady=12 if compacto else 20)
+        self._contenedor.pack_configure(padx=12 if compacto else 20, pady=12 if compacto else 14)
         self._programar_ajuste()
 
     def al_mostrar(self) -> None:
         self._cargar()
 
     def _cargar(self) -> None:
-        with Catalogo(self._db_path) as catalogo:
-            self._clientes = [dict(cliente) for cliente in catalogo.clientes_detalle()]
+        self.mostrar_clientes(leer_clientes(self._db_path))
+
+    def mostrar_clientes(self, clientes: list[dict]) -> None:
+        self._clientes = clientes
         self._renderizar_tabla()
         if not self._clientes:
             self._nuevo()
@@ -245,11 +338,9 @@ class PantallaClientes(ctk.CTkFrame):
                 else "Aún no hay clientes. Crea el primero con «Nuevo cliente».",
             )
             self._vacio.place(relx=.5, rely=.5, anchor="center")
-        self._cantidad_visible = len(visibles)
-        self._lbl_conteo.configure(
-            text=f"{len(visibles)} de {len(self._clientes)} clientes"
-            if termino else f"{len(self._clientes)} clientes"
-        )
+        total = len(self._clientes)
+        conteo = "1 cliente" if total == 1 else f"{total} clientes"
+        self._lbl_conteo.configure(text=f"{len(visibles)} de {conteo}" if termino else conteo)
         if seleccion in self._tabla.get_children():
             self._tabla.selection_set(seleccion)
         self._actualizar_seleccion()
@@ -276,6 +367,8 @@ class PantallaClientes(ctk.CTkFrame):
 
     def _limpiar_formulario(self) -> None:
         self._editando = None
+        self._firma.limpiar()
+        self._firma.grid()
         self._clave.configure(state="normal")
         for entrada in (self._clave, self._nombre, self._rfc):
             entrada.delete(0, "end")
@@ -289,6 +382,7 @@ class PantallaClientes(ctk.CTkFrame):
         self._clave.focus_set()
 
     def _cerrar_formulario(self) -> None:
+        self._firma.limpiar()
         self._formulario_visible = False
         self._ajustar_distribucion()
         self._entrada_busqueda.focus_set()
@@ -304,6 +398,7 @@ class PantallaClientes(ctk.CTkFrame):
             return
         self._limpiar_formulario()
         self._editando = clave
+        self._firma.grid_remove()
         self._clave.insert(0, clave)
         self._clave.configure(state="disabled")
         self._nombre.insert(0, cliente["nombre"])
@@ -317,10 +412,24 @@ class PantallaClientes(ctk.CTkFrame):
     def _guardar(self) -> None:
         clave = self._editando or self._clave.get().strip()
         nombre, rfc = self._nombre.get().strip(), self._rfc.get().strip()
+        adjuntos = tuple(self._firma.archivos.values()) if not self._editando else ()
         try:
             with Catalogo(self._db_path) as catalogo:
                 if self._editando:
                     catalogo.actualizar_cliente(clave, nombre, rfc)
+                elif adjuntos:
+                    try:
+                        crear_cliente_con_firma(catalogo, clave, nombre, rfc, adjuntos)
+                    except ErrorFirmaAlta as exc:
+                        if not messagebox.askyesno(
+                            "Revisar e.firma",
+                            f"{exc}\n\n¿Guardar el cliente sin e.firma?\n"
+                            "Elige «No» para corregir los archivos.",
+                            icon="warning", default="no", parent=self.winfo_toplevel(),
+                        ):
+                            return
+                        adjuntos = ()
+                        catalogo.crear_cliente(clave, nombre, rfc)
                 else:
                     catalogo.crear_cliente(clave, nombre, rfc)
         except (OSError, ValueError) as exc:
@@ -332,6 +441,12 @@ class PantallaClientes(ctk.CTkFrame):
         self._cargar()
         self._tabla.selection_set(clave)
         self._actualizar_seleccion()
+        if adjuntos:
+            messagebox.showinfo(
+                "Cliente guardado", "Archivos copiados a Firmas.\n"
+                "La llave se verificará cuando uses la e.firma con tu contraseña.",
+                parent=self.winfo_toplevel(),
+            )
 
     def _abrir_carpeta(self):
         try:

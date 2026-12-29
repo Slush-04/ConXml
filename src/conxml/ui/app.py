@@ -30,13 +30,14 @@ from conxml.ui.pantalla_admin import (
 )
 from conxml.ui.pantalla_ajustes import PantallaAjustes
 from conxml.ui.pantalla_boveda import PantallaBoveda
-from conxml.ui.pantalla_clientes import PantallaClientes
+from conxml.ui.pantalla_clientes import PantallaClientes, leer_clientes
 from conxml.ui.pantalla_descargas import PantallaDescargas
 from conxml.ui.pantalla_resumen import PantallaResumen
 from conxml.ui.iconos import Icono, icono
 from conxml.ui.actualizaciones import Actualizaciones
-from conxml.ui.introduccion import primera_apertura, mostrar_introduccion
-from conxml.ui.ubicacion_datos import preparar_ubicacion
+from conxml.ui.inicio import PantallaInicio
+from conxml.ui.introduccion import mostrar_introduccion
+from conxml.ui.ubicacion_datos import preparar_ubicacion, ubicacion_lista
 
 TRAMITES = {
     "opinion": "Opinión 32-D",
@@ -471,6 +472,9 @@ class ConXmlApp(ctk.CTkFrame):
     def actualizar_avisos_fiscales(self):
         if not self.sidebar_visible:
             return
+        grupo = self._grupos.get("servicios")
+        if grupo and not grupo["abierto"]:
+            grupo["boton"].configure(text=f"▸ {self._titulo_grupo('servicios')}")
         etiquetas = TEXTO_NAV_BREVE if self._ancho_compacto else TEXTO_NAV_COMPLETO
         for clave, cantidad in self.avisos_fiscales.items():
             texto = etiquetas[clave] + (f" ({cantidad})" if cantidad else "")
@@ -519,7 +523,10 @@ class ConXmlApp(ctk.CTkFrame):
     def _titulo_grupo(self, clave_grupo: str) -> str:
         base = TITULO_GRUPO_COMPLETO.get(clave_grupo, clave_grupo)
         if self._ancho_compacto:
-            return TITULO_GRUPO_BREVE.get(clave_grupo, base)
+            base = TITULO_GRUPO_BREVE.get(clave_grupo, base)
+        avisos = self.avisos_fiscales.get("buzon", 0)
+        if clave_grupo == "servicios" and avisos and not self._grupos[clave_grupo]["abierto"]:
+            return f"{base} · Buzón ({avisos})"
         return base
 
     def _restaurar_tabla(self, _event=None):
@@ -564,6 +571,9 @@ class ConXmlApp(ctk.CTkFrame):
         return pantalla
 
     def navegar(self, clave: str, primero: bool = False) -> None:
+        destino_ajustes = {"respaldos": "respaldos", "programacion_sat": "programacion"}.get(clave)
+        if destino_ajustes:
+            clave = "ajustes"
         if clave == "certificados":
             clave = "vencimientos"
         pantalla_nueva = self._crear_pantalla(clave)
@@ -605,6 +615,8 @@ class ConXmlApp(ctk.CTkFrame):
         self.actualizar_cotejo()
         if hasattr(self._pantalla_actual, "al_mostrar"):
             self._pantalla_actual.al_mostrar()
+        if destino_ajustes:
+            pantalla_nueva.mostrar_seccion(destino_ajustes)
         if hasattr(self._pantalla_actual, "al_alternar_detalles"):
             self._pantalla_actual.al_alternar_detalles(self._detalles_visibles)
         # La pantalla usa tkraise(); volver a elevar el control mantiene
@@ -950,8 +962,17 @@ class ConXmlApp(ctk.CTkFrame):
                 continue
             for boton in getattr(pantalla, "botones", []):
                 boton.configure(state="normal")
+            if hasattr(pantalla, "al_terminar_operacion"):
+                pantalla.al_terminar_operacion()
 
     def _al_cerrar(self) -> None:
+        buzon = self._pantallas.get("buzon")
+        if buzon is not None and buzon.cancelar is not None:
+            if messagebox.askyesno("Consulta del Buzón en curso",
+                    "¿Detener la consulta y cerrar ConXml cuando termine la sesión actual?", parent=self):
+                buzon.cancelar.set()
+                self.after(250, self._esperar_cierre_buzon)
+            return
         if self._ocupada:
             if messagebox.askyesno(
                 "Operación en curso",
@@ -967,6 +988,13 @@ class ConXmlApp(ctk.CTkFrame):
             self.ejecutar(lambda: respaldo_automatico(Config().base), self._cerrar_con_respaldo, 'Guardando respaldo local antes de cerrar')
         else:
             self.master.destroy()
+
+    def _esperar_cierre_buzon(self):
+        buzon = self._pantallas.get("buzon")
+        if buzon is not None and buzon.cancelar is not None:
+            self.after(250, self._esperar_cierre_buzon)
+        else:
+            self._al_cerrar()
 
     def _cerrar_con_respaldo(self, resultado):
         if resultado.faltantes:
@@ -995,7 +1023,7 @@ class ConXmlApp(ctk.CTkFrame):
         raiz._conxml_app = ConXmlApp(raiz, cliente_actual=cliente)
 
 
-def _seleccionar_al_iniciar(raiz, abrir_programa):
+def _seleccionar_al_iniciar(raiz, abrir_programa, clientes=None):
     raiz.title("ConXml — Seleccionar cliente")
     resp.ajustar_dialogo(raiz, raiz, 920, 520, (640, 460))
     raiz.protocol("WM_DELETE_WINDOW", raiz.destroy)
@@ -1003,8 +1031,76 @@ def _seleccionar_al_iniciar(raiz, abrir_programa):
         raiz, app=None, on_selected=abrir_programa, db_path=Config().db_path
     )
     selector.pack(fill="both", expand=True)
-    selector.al_mostrar()
+    if clientes is None:
+        selector.al_mostrar()
+    else:
+        selector.mostrar_clientes(clientes)
     raiz._selector_inicial = selector
+
+
+def _preparar_clientes():
+    config = Config()
+    logging.getLogger("conxml").info("Ruta datos: %s", config.base)
+    config.inicializar()
+    return leer_clientes(config.db_path)
+
+
+def _cargar_inicio(salida):
+    """Prepara el catálogo en su propio hilo, sin retener objetos de Tk."""
+    try:
+        # None requiere elegir una carpeta o avisar que la unidad está ausente.
+        salida.put(_preparar_clientes() if ubicacion_lista() else None)
+    except Exception as exc:
+        salida.put(exc)
+
+
+def _iniciar_autorizado(raiz, abrir_programa):
+    """LicenseView llama una sola vez por apertura, al conceder el acceso."""
+    inicio = PantallaInicio(raiz)
+    salida = queue.SimpleQueue()
+    try:
+        threading.Thread(target=_cargar_inicio, args=(salida,), name="conxml-inicio", daemon=True).start()
+    except RuntimeError as exc:
+        salida.put(exc)
+
+    licencia = raiz._license_view
+
+    def informar_error(exc):
+        logging.getLogger("conxml").error("No se pudo preparar el selector de clientes", exc_info=exc)
+        messagebox.showerror("Datos de ConXml", f"No se pudieron preparar los datos:\n{exc}")
+        raiz.destroy()
+
+    def elegir_carpeta():
+        try:
+            # La raíz aún está oculta. El diálogo debe abrirse por sí solo.
+            if not preparar_ubicacion(None):
+                raiz.destroy()
+                return
+            _seleccionar_al_iniciar(raiz, abrir_programa, _preparar_clientes())
+            licencia.con_acceso(raiz.deiconify)
+        except Exception as exc:
+            informar_error(exc)
+
+    def consultar():
+        try:
+            resultado = salida.get_nowait()
+        except queue.Empty:
+            raiz.after(40, consultar)
+            return
+        if isinstance(resultado, list):
+            try:
+                _seleccionar_al_iniciar(raiz, abrir_programa, resultado)
+                raiz.update_idletasks()
+            except Exception as exc:
+                resultado = exc
+        if isinstance(resultado, Exception):
+            inicio.terminar(lambda: informar_error(resultado), sobre_selector=False)
+        elif resultado is None:
+            inicio.terminar(lambda: licencia.con_acceso(elegir_carpeta), sobre_selector=False)
+        else:
+            inicio.terminar(lambda: licencia.con_acceso(raiz.deiconify), sobre_selector=True)
+
+    inicio.al_estabilizarse(raiz, consultar)
 
 
 def main() -> None:
@@ -1050,6 +1146,7 @@ def main() -> None:
         logger.info("Configurando tema y creando ventana principal")
         th.configurar_ctk()
         raiz = ctk.CTk()
+        raiz.withdraw()
         th.configurar_tablas(raiz)
         try:
             import PIL.ImageTk
@@ -1069,19 +1166,6 @@ def main() -> None:
             tk.Tk.report_callback_exception(raiz, exc_type, exc_value, exc_tb)
         raiz.report_callback_exception = technical_callback_error
         logger.info("Ventana principal creada")
-        # La ventana raíz también se usa como selector inicial. Mantenerla visible
-        # evita depender de un Toplevel transitorio cuyo padre está oculto, estado
-        # que puede dejar el proceso vivo sin una ventana en algunos equipos.
-        try:
-            logger.info("Preparando carpetas locales")
-            if not preparar_ubicacion(raiz):
-                raiz.destroy()
-                return
-            Config().inicializar()
-        except OSError as exc:
-            messagebox.showerror('Datos de ConXml', f'No se pudieron preparar las carpetas de datos:\n{exc}', parent=raiz)
-            raiz.destroy()
-            return
 
         def abrir_programa(clave: str) -> None:
             selector_inicial = getattr(raiz, "_selector_inicial", None)
@@ -1095,11 +1179,8 @@ def main() -> None:
             logger.info("Construyendo interfaz principal")
             raiz._conxml_app = ConXmlApp(raiz, cliente_actual=clave)
 
-        def continuar_inicio() -> None:
-            _seleccionar_al_iniciar(raiz, abrir_programa)
-
         from conxml.ui.licencias import LicenseView
-        raiz._license_view = LicenseView(raiz, lambda: primera_apertura(raiz, continuar_inicio))
+        raiz._license_view = LicenseView(raiz, lambda: raiz.after_idle(_iniciar_autorizado, raiz, abrir_programa))
         logger.info("Iniciando ciclo de eventos de Tk")
         raiz.mainloop()
     except Exception as exc:

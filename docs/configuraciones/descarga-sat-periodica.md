@@ -1,6 +1,6 @@
 # Descarga SAT periódica
 
-La programación y la autorización de la e.firma se administran por cliente en **Configuración → Descarga SAT periódica**.
+La programación y la autorización de la e.firma se administran por cliente en **Configuración → Programación SAT**. Verifica el nombre y el RFC del cliente activo antes de guardar.
 
 1. Registra el RFC del cliente.
 2. En esa sección de Configuración, pulsa **Autorizar e.firma…** y selecciona el certificado `.cer`, la llave `.key` y su contraseña. La contraseña se guarda en el almacén seguro del sistema, separado del catálogo y de las preferencias.

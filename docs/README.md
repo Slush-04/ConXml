@@ -20,7 +20,7 @@ Para empezar con un cliente, sigue la [guía de uso y comandos](uso.md). Para sa
 ## Desarrollo y operación
 
 - [Arquitectura](arquitectura.md), [carpetas y archivo de desarrollo](orden-carpetas.md) y [configuraciones](configuraciones/README.md).
-- [Video de primera apertura](introduccion.md) y [sitio web](../web/README.md).
+- [Bienvenida y sonido de inicio](introduccion.md) y [sitio web](../web/README.md).
 - [Instalación y actualización](instalador-actualizaciones.md), [flujo con el administrador](flujo-administrador.md) y [firma y recuperación de claves](firma-actualizaciones.md).
 - [Activación y licencias](licencias-cloud.md), [producto y distribución](producto-y-distribucion.md) y [plantilla de aceptación de servicio](administracion/carta_aceptacion_servicio.md).
 - [Preparación del lanzamiento](../Tasks/Lanzamiento.md), [guía del piloto](../Tasks/Piloto.md) y [pruebas de distribución](../Tasks/Pruebas-distribucion.md).

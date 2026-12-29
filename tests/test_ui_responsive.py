@@ -131,7 +131,10 @@ def test_pestanas_desplazables_conservan_ancho_al_cambiar_modo(tmp_path, monkeyp
                 # pack_configure heredado puede sacar el contenido del Canvas
                 # y dejarlo angosto/centrado al cambiar el modo adaptable.
                 assert contenedor.winfo_manager() == "canvas"
-                assert contenedor._parent_frame.winfo_width() >= pantalla.winfo_width() - 40
+                disponible = pantalla.winfo_width()
+                if clave == "ajustes" and pantalla._menu.winfo_ismapped():
+                    disponible -= pantalla._menu.winfo_width() + round(18 * resp.escalado_widget(pantalla))
+                assert contenedor._parent_frame.winfo_width() >= disponible - 40
     finally:
         _destruir(raiz)
 

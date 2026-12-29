@@ -71,7 +71,7 @@ def test_inicio_adapta_tarjetas_y_ayuda_funciona(inicio, ancho, alto):
     assert detalle.winfo_manager() == "pack"
     boton.invoke()
     assert not detalle.winfo_manager()
-    for tarjeta, destino in zip(pantalla._tarjetas_accion, ("boveda", "descargas", "admin40", "pagos", "nomina", "ajustes")):
+    for tarjeta, destino in zip(pantalla._tarjetas_accion, ("boveda", "descargas", "admin40", "pagos", "nomina", "respaldos")):
         tarjeta._boton.invoke()
         assert rutas[-1] == destino
     assert pantalla._contenedor._parent_canvas.yview()[1] < 1.0

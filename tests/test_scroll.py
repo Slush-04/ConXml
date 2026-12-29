@@ -32,6 +32,8 @@ def test_configuracion_responde_al_trackpad_sobre_sus_controles(raiz, tmp_path, 
     monkeypatch.setenv('CONXML_DATA_DIR', str(tmp_path))
     pantalla = PantallaAjustes(raiz, SimpleNamespace(detalles_visibles=False))
     pantalla.pack(fill='both', expand=True)
+    pantalla.mostrar_seccion('almacenamiento')
+    raiz.geometry('700x340')
     raiz.update()
     canvas = pantalla._contenedor._parent_canvas
     assert canvas.yview()[1] < 1

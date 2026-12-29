@@ -14,6 +14,40 @@ Pulsa el botón de tres líneas para reducir la barra lateral. Pasa el cursor so
 
 En Windows x64, ConXml busca actualizaciones al iniciar y cada seis horas. Si hay una versión compatible, aparece una flecha animada al pie de la barra lateral. Pulsa **Actualizar** o la flecha para ver la versión y confirmar la descarga. Puedes consultar la versión instalada en el título de **Ayuda**.
 
+### Configuración
+
+Abre **Sistema → Configuración**. Elige una sección en el menú lateral o, si la ventana es estrecha, en el selector superior.
+
+| Grupo | Sección | Qué puedes hacer |
+| --- | --- | --- |
+| Este equipo | General | Activar el sonido de inicio y elegir si cada lectura sustituye la selección del cliente. |
+| Este equipo | Almacenamiento | Consultar la ruta y los totales del catálogo o abrir la carpeta de datos locales. |
+| Este equipo | [Respaldos](pdf-y-respaldos.md#respaldos) | Configurar las copias al cerrar, crear o restaurar un respaldo y proteger los ZIP anteriores. |
+| Este equipo | [Descargas SAT](descarga_xml.md) | Elegir el modo y la carpeta de destino para todos los clientes. Pulsa **Guardar destino y modo** para aplicarlos. |
+| Cliente activo | [Programación SAT](configuraciones/descarga-sat-periodica.md) | Autorizar o revocar la e.firma del cliente y guardar sus horarios y filtros. |
+
+**Almacenamiento → Vaciar catálogo…** elimina los comprobantes, pagos y errores de lectura de **todos los clientes**. La aplicación pide confirmación antes de continuar.
+
+### Crear un cliente con o sin e.firma
+
+En **Seleccionar cliente → Nuevo cliente**, captura la clave, el nombre y el RFC. Puedes pulsar **Guardar cliente** directamente. La e.firma es opcional y el alta no pide contraseña.
+
+Si quieres conservar una copia local, pulsa **Seleccionar .cer y .key** y elige ambos archivos juntos, en cualquier orden. Revisa los nombres antes de guardar. **Quitar** retira el archivo de la selección y conserva el original. Al guardar, ConXml comprueba el RFC y la vigencia del certificado, copia ambos archivos a **Firmas** y deja seleccionado al cliente. La llave se comprueba cuando uses la e.firma con tu contraseña.
+
+Si falta un archivo o el certificado corresponde a otro RFC, puedes corregir la selección o guardar al cliente sin e.firma. Después podrás usar archivos externos en **Descargas SAT** o elegir **Guardar e.firma**.
+
+### Reportar un problema o enviar una sugerencia
+
+1. En **Ayuda → Reportar un problema**, elige el tipo y el módulo. Describe los pasos y qué salió mal. Evita pegar archivos, contraseñas o información de clientes.
+2. Para quitar un nombre, importe u otro detalle, selecciona el texto y pulsa **Ocultar selección**. El formulario lo sustituye por `[oculto]`.
+3. Pulsa **Revisar**. ConXml busca datos sensibles en tu equipo y sustituye las coincidencias por etiquetas resaltadas. Por ejemplo, si escribes «Falla al abrir XAXX010101000», la vista previa mostrará «Falla al abrir [RFC]». Hasta aquí no se transmite el reporte.
+4. Comprueba el texto completo. **Editar** conserva las sustituciones y permite corregirlo. El formulario no recupera los valores ocultos. Si cierras antes de confirmar, se descarta el borrador.
+5. **Enviar reporte** comparte con soporte la descripción visible, tipo, módulo, versión, sistema e identificadores de equipo y operación. No se adjuntan archivos ni registros. Guarda el folio. Si falta la confirmación, **Reintentar** usa el mismo texto y la misma operación.
+
+La detección reconoce formatos habituales de RFC, CURP, UUID, correos, teléfonos mexicanos, números de cuenta, rutas, enlaces, credenciales y fragmentos de XML. Puede omitir datos en texto libre o marcar un dato técnico. Revisa especialmente nombres, importes, direcciones y contraseñas sin etiqueta.
+
+El reporte permanece en la bandeja hasta que el administrador lo elimine manualmente. Resolverlo no lo borra. Para solicitar la eliminación, comunica a soporte únicamente el folio. Tras la baja queda un comprobante técnico de la operación sin el texto del mensaje.
+
 ### Visores de comprobantes
 
 - **Facturas XML 4.0** muestra ingresos, egresos y traslados.
@@ -131,7 +165,7 @@ Elige **Avisar desde** para ajustar el plazo de todo el despacho a 90, 60, 30, 1
 
 ### Buzón Tributario
 
-En **Servicios → Buzón Tributario**, selecciona el RFC y consulta por separado las notificaciones y los comunicados. Si verificaste ambos números, usa **Registrar revisión**. Si faltó una bandeja o falló el acceso, usa **Registrar fallo** para conservar la última revisión completa. **Consultar bandejas** ofrece un piloto asistido. Consulta el [procedimiento y sus límites](buzon-tributario.md).
+En **Servicios → Buzón Tributario**, selecciona el RFC y consulta por separado las notificaciones y los comunicados. Si verificaste ambos números, usa **Registrar revisión**. Si faltó una bandeja o falló el acceso, usa **Registrar fallo** para conservar la última revisión completa. **Consultar bandejas** revisa un cliente. **Consultar autorizados** procesa todas las fichas activas con e.firma autorizada. **Programar diario** configura la revisión local y **Alertas** muestra los aumentos detectados. Consulta el [procedimiento y sus límites](buzon-tributario.md).
 
 ## Conciliación SAT
 

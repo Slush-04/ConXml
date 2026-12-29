@@ -46,6 +46,29 @@ def esperar(app, condicion):
     assert condicion()
 
 
+def test_accesos_a_configuracion_y_bloqueo_de_acciones(app):
+    ayuda, detalle = app._pantallas["resumen"]._ayudas[-1]
+    ayuda.invoke()
+    ir = next(hijo for hijo in detalle.winfo_children() if isinstance(hijo, ctk.CTkButton))
+    assert ir.cget("text") == "Ir a respaldos"
+    ir.invoke()
+    app.master.update()
+    ajustes = app._pantallas["ajustes"]
+    assert app._clave_pantalla == "ajustes"
+    assert ajustes._secciones["respaldos"].winfo_viewable()
+    app.navegar("programacion_sat")
+    app.master.update()
+    sat = ajustes._periodicidad_sat
+    assert sat.winfo_viewable()
+    assert sat._btn_revocar.cget("state") == "disabled"
+    assert app.ejecutar(lambda: None, lambda _: None, "Prueba de bloqueo")
+    assert all(boton.cget("state") == "disabled" for boton in ajustes.botones)
+    esperar(app, lambda: not app._ocupada)
+    assert sat._btn_revocar.cget("state") == "disabled"
+    assert sat._btn_autorizar.cget("state") == "normal"
+    assert ajustes.btn_vaciar.cget("state") == "normal"
+
+
 def test_actualizacion_solo_visible_con_nueva_version(app, monkeypatch):
     app.master.update()
     boton = app.actualizaciones.button

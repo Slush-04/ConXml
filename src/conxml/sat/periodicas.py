@@ -126,9 +126,9 @@ def periodo(frecuencia: str, fecha: date) -> tuple[date, date]:
 
 
 @contextmanager
-def bloqueo(config: Config):
+def bloqueo(config: Config, nombre=".sat-periodico.lock"):
     config.base.mkdir(parents=True, exist_ok=True)
-    stream = (config.base / '.sat-periodico.lock').open('a+b')
+    stream = (config.base / nombre).open('a+b')
     obtenido = False
     try:
         if os.name == 'nt':
@@ -274,7 +274,9 @@ def main() -> int:
     if client.required:
         client.telemetry.current['kind'] = 'scheduled'
     try:
+        from conxml.sat.lote_buzon import ejecutar_diario
         ejecutar_pendientes(Config())
+        ejecutar_diario(Config())
         return 0
     except Exception as exc:
         from conxml.telemetria import report_error
