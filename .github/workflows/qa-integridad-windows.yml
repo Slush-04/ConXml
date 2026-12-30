@@ -1,0 +1,56 @@
+name: QA de integridad fiscal en Windows x64
+on:
+  push:
+    branches: [qa/integridad-fiscal-win-b6be0eb]
+permissions:
+  contents: read
+jobs:
+  integridad:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+      CONXML_EDITION: trial
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: b6be0eb78e9233b89709b3ea62dd22b2166b9efc
+          path: anterior
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: x64
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Preparar las dependencias del proyecto
+        shell: pwsh
+        run: |
+          python -m pip install -q -e '.[dev]' pyinstaller
+          if ($LASTEXITCODE) { throw "Fallo de dependencias" }
+          python -c "import platform,sys,struct; print(platform.platform(), sys.version); assert sys.platform=='win32' and struct.calcsize('P')==8"
+      - name: Reproducir los cuatro errores y crear el catalogo con la version original
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = (Resolve-Path anterior/src).Path
+          python scripts/qa_integridad_windows.py crear "$env:RUNNER_TEMP/QA ConXml"
+      - name: Verificar el motor corregido empaquetado, la migracion y Excel
+        shell: pwsh
+        run: |
+          python -m PyInstaller --clean --noconfirm --onefile --console --paths src --log-level WARN scripts/qa_integridad_windows.py
+          if ($LASTEXITCODE) { throw "Fallo de empaquetado" }
+          ./dist/qa_integridad_windows.exe verificar "$env:RUNNER_TEMP/QA ConXml"
+          if ($LASTEXITCODE) { throw "Fallo de integridad fiscal" }
+      - name: Comprobar 52 casos fiscales, PowerShell, sonido y ventanas
+        if: always()
+        shell: pwsh
+        run: |
+          python -m pytest -v --tb=short --junitxml=qa.xml tests/test_integridad_fiscal.py tests/test_updater_recovery.py::test_frozen_windowed_launcher_starts_system_powershell tests/test_inicio.py::test_sonido_desde_configuracion_se_aplica_a_la_proxima_apertura tests/test_ui_responsive.py::test_configure_con_debounce_y_filtrado_hijos
+          if ($LASTEXITCODE) { throw "Fallo de las pruebas" }
+          [xml]$r = Get-Content -Raw -LiteralPath qa.xml -Encoding utf8
+          if ($r.SelectNodes('//testcase').Count -ne 55 -or $r.SelectNodes('//testcase[skipped or failure or error]').Count) {
+            throw "Se requieren las 55 pruebas aprobadas, sin omisiones"
+          }
